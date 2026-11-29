@@ -94,6 +94,12 @@ RETURNING `+chatBridgeCols, b.Kind, b.Enabled, cfg, string(allowed), resetOffset
 // the configuration was saved again, so neither a slow writer nor a poller
 // of a replaced token can move the cursor of the current bot. It reports
 // whether the cursor was written.
+func (d *DB) SetChatBridgeTask(ctx context.Context, kind, chatID, chatType string, taskID int64) error {
+	_, err := d.ExecContext(ctx, `INSERT INTO chat_bridge_chats(kind, chat_id, task_id, chat_type) VALUES($1, $2, $3, $4)
+ON CONFLICT (kind, chat_id) DO UPDATE SET task_id=EXCLUDED.task_id, chat_type=EXCLUDED.chat_type, updated_at=NOW()`, kind, chatID, taskID, chatType)
+	return err
+}
+
 func (d *DB) SetChatBridgeOffset(ctx context.Context, kind string, version, offset int64) (bool, error) {
 	res, err := d.ExecContext(ctx, `UPDATE chat_bridges SET poll_offset=$3
 WHERE kind=$1 AND config_version=$2 AND poll_offset < $3`, kind, version, offset)

@@ -71,6 +71,7 @@ func (s *Server) orchestrationTools() []actool.CoreTool {
 		s.toolPauseTask(),
 		s.toolResumeTask(),
 		s.toolGetTaskGraph(),
+		s.toolGetTaskReview(),
 		s.toolListTaskFindings(),
 		s.toolAddHint(),
 		s.toolSetTaskGoals(),
