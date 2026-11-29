@@ -96,7 +96,8 @@ type Engine struct {
 	m        *Manager
 	debounce time.Duration
 
-	bc *Broadcaster // live activity pub/sub (SSE)
+	bc       *Broadcaster                   // live activity pub/sub (SSE)
+	stateful *intercept.StatefulTargetGuard // in-process mutation leases; not shared across worker processes
 
 	started  sync.Map // taskID -> bool, so Run is idempotent per task
 	lastAct  sync.Map // taskID -> int64 unix, last planner/worker activity (heartbeat)
@@ -415,7 +416,7 @@ func NewEngine(m *Manager) *Engine {
 }
 
 func newEngine(m *Manager, bc *Broadcaster) *Engine {
-	e := &Engine{m: m, debounce: 800 * time.Millisecond, bc: bc,
+	e := &Engine{m: m, debounce: 800 * time.Millisecond, bc: bc, stateful: intercept.NewStatefulTargetGuard(),
 		execCancel: map[string]context.CancelCauseFunc{}, execCtx: map[string]context.Context{},
 		work: map[int64]*workExecution{}, steerBox: map[int64][]string{},
 		runtimes: map[string]*taskRuntime{}}
@@ -996,7 +997,9 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		ectx = e.budgetRoundCtx(ectx, t, false)
 		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		e.BeginLLMCall(t.ID)
-		met, reason, err := planner.Plan(ectx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, emit)
+		planCtx := intercept.WithStatefulGuard(ectx, e.stateful)
+		planCtx = intercept.WithStatefulActor(planCtx, t.ID, 0)
+		met, reason, err := planner.Plan(planCtx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, emit)
 		e.EndLLMCall(t.ID)
 		switch {
 		case err != nil && ectx.Err() == nil:
@@ -1162,6 +1165,8 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	}
 	label := fmt.Sprintf("%s · #%d", name, iid)
 	workCtx = intercept.WithTaskContext(workCtx, t.ID, label, taskEmit)
+	workCtx = intercept.WithStatefulGuard(workCtx, e.stateful)
+	workCtx = intercept.WithStatefulActor(workCtx, t.ID, intent.ID)
 	if id, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
 		if on, err := e.m.pg.TaskTargetGate(id); err == nil && on && e.m.interceptor != nil {
 			workCtx = intercept.WithTargetScope(workCtx, intercept.TargetScope{

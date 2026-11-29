@@ -14,3 +14,10 @@ func SkipPGUnavailable(t skipper, err error) {
 		t.Skipf("postgres unavailable (%v)", err)
 	}
 }
+
+// SkipNoPG skips a test that needs PostgreSQL when the caller already knows
+// the database is absent.
+func SkipNoPG(t skipper) {
+	t.Helper()
+	t.Skip("postgres unavailable")
+}

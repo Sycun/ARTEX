@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -10,11 +11,14 @@ import (
 // right wrap-up words (per-run vs task-timeout). Attached to the run ctx by the
 // engine. Zero value = no task-level timeout (behaves exactly as before).
 type TaskClock struct {
-	DeadlineUnix int64 // absolute deadline (unix seconds); 0 = no task timeout
-	Final        bool  // coordinator-driven FINAL planner round (task ending now)
+	DeadlineUnix  int64 // absolute deadline (unix seconds); 0 = no task timeout
+	BudgetSeconds int   // total configured task timeout_seconds; 0 = unbounded
+	Final         bool  // coordinator-driven FINAL planner round (task ending now)
 }
 
 type taskClockKey struct{}
+type seedBudgetCapKey struct{}
+type seedWriteNotifyKey struct{}
 
 // WithTaskClock attaches a TaskClock to ctx for the run.
 func WithTaskClock(ctx context.Context, tc TaskClock) context.Context {
@@ -27,6 +31,57 @@ func taskClockFrom(ctx context.Context) TaskClock {
 		return v
 	}
 	return TaskClock{}
+}
+
+func WithSeedBudgetCap(ctx context.Context, capDur time.Duration) context.Context {
+	if capDur <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, seedBudgetCapKey{}, capDur)
+}
+
+func seedBudgetCapFrom(ctx context.Context) time.Duration {
+	if d, ok := ctx.Value(seedBudgetCapKey{}).(time.Duration); ok {
+		return d
+	}
+	return 0
+}
+
+func WithSeedWriteNotify(ctx context.Context, fn func()) context.Context {
+	if fn == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, seedWriteNotifyKey{}, fn)
+}
+
+func seedWriteNotifyFrom(ctx context.Context) func() {
+	if fn, ok := ctx.Value(seedWriteNotifyKey{}).(func()); ok {
+		return fn
+	}
+	return nil
+}
+
+const DefaultSeedIntentBudget = 180 * time.Second
+
+func SeedIntentBudget(taskTimeoutSeconds int, workerRunTimeout time.Duration) time.Duration {
+	if taskTimeoutSeconds > 0 {
+		capDur := time.Duration(taskTimeoutSeconds) * time.Second / 5
+		if capDur < time.Second {
+			capDur = time.Second
+		}
+		if workerRunTimeout > 0 && workerRunTimeout < capDur {
+			return workerRunTimeout
+		}
+		return capDur
+	}
+	if workerRunTimeout > 0 {
+		capDur := workerRunTimeout / 5
+		if capDur < time.Second {
+			capDur = time.Second
+		}
+		return capDur
+	}
+	return DefaultSeedIntentBudget
 }
 
 // clampMaxDuration folds a task deadline into a run's own wall-clock budget.
@@ -51,4 +106,25 @@ func clampMaxDuration(deadlineUnix int64, ownBudget time.Duration) (eff time.Dur
 		eff = ownBudget
 	}
 	return eff, clamped
+}
+
+func plannerTimeBudgetBlockNow(tc TaskClock) string {
+	return plannerTimeBudgetBlock(tc, time.Now())
+}
+
+func plannerTimeBudgetBlock(tc TaskClock, now time.Time) string {
+	if tc.DeadlineUnix <= 0 {
+		return ""
+	}
+	rem := int64(time.Unix(tc.DeadlineUnix, 0).Sub(now) / time.Second)
+	if rem < 0 {
+		rem = 0
+	}
+	if tc.BudgetSeconds > 0 && rem*4 < int64(tc.BudgetSeconds) {
+		return fmt.Sprintf("\n\n[Task time budget]: remaining_seconds=%d (budget_seconds=%d; below 25%% of budget — focus mode: dispatch focused exploitation/verification intents only, NOT broad exploration seeds).", rem, tc.BudgetSeconds)
+	}
+	if tc.BudgetSeconds > 0 {
+		return fmt.Sprintf("\n\n[Task time budget]: remaining_seconds=%d (budget_seconds=%d).", rem, tc.BudgetSeconds)
+	}
+	return fmt.Sprintf("\n\n[Task time budget]: remaining_seconds=%d.", rem)
 }

@@ -266,6 +266,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			"goal":                   strParam("任务目标(要达成什么)"),
 			"parent_ref":             strParam("可选：父任务 id(做父子关联)"),
 			"source_task_ids":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": fmt.Sprintf("可选：只读继承的来源任务 id 列表(最多 %d 个)。子任务可只读引用这些任务已探明的资产/结论作为起点；与 parent_ref 的纯父子指针不同，这是内容继承。", db.MaxTaskSourceCount)},
+			"company_ids":            map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "可选：子任务关联的企业 id。企业模式下子任务仍留在父任务所属项目。"},
 			"llm_profile_id":         map[string]any{"type": "integer", "description": "可选：指定本子任务 planner/worker 用的 LLM 配置 id(见 list_llm_profiles)；留空则继承父任务、再回退全局激活配置"},
 			"no_result_seconds":      map[string]any{"type": "integer", "description": "可选：累计实际运行这些秒后仅检查一次，不足达标漏洞数时停止。0=关闭，正数最低60秒；暂停和排队不计时"},
 			"no_result_min_findings": map[string]any{"type": "integer", "description": "无成果止损最少独立漏洞数，默认1；误报不计"},
@@ -280,6 +281,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				Goal                 string          `json:"goal"`
 				ParentRef            string          `json:"parent_ref"`
 				SourceTaskIDs        []string        `json:"source_task_ids"`
+				CompanyIDs           []int64         `json:"company_ids"`
 				LLMProfileID         json.RawMessage `json:"llm_profile_id"`
 				NoResultSeconds      int             `json:"no_result_seconds"`
 				NoResultMinFindings  int             `json:"no_result_min_findings"`
@@ -363,9 +365,14 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 					return actool.Errorf(err.Error()), nil
 				}
 			}
+			companyIDs, companyErr := db.NormalizeTaskCompanyIDs(a.CompanyIDs)
+			if companyErr != nil {
+				return actool.Errorf(fmt.Sprintf("关联企业无效：最多选择 %d 个有效企业", db.MaxTaskCompanyCount)), nil
+			}
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, db.TaskCreateOptions{
 				Name:            name,
 				SourceTaskIDs:   sourceIDs,
+				CompanyIDs:      companyIDs,
 				LLMProfileIDs:   llmIDs,
 				NoResultSeconds: a.NoResultSeconds, NoResultMinFindings: a.NoResultMinFindings, NoResultMinSeverity: a.NoResultMinSeverity,
 				TimeoutSeconds:       a.TimeoutSeconds,
@@ -378,6 +385,9 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				t.ParentRef = a.ParentRef
 				if id, e := strconv.ParseInt(t.ID, 10, 64); e == nil {
 					_ = s.m.PG().SetParentRef(id, a.ParentRef)
+					if s.entMode {
+						s.bindSpawnedTaskToParentProject(id, a.ParentRef)
+					}
 				}
 			}
 			// 共享的建后流程,与 HTTP 建任务(server.go createTask)复用同一段 launchTask:
@@ -386,6 +396,20 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			s.launchTask(t, a.Description+" "+a.Goal, a.SeedFirstIntent)
 			return actool.Text(fmt.Sprintf("task created: %s", t.ID)), nil
 		})
+}
+
+func (s *Server) bindSpawnedTaskToParentProject(childID int64, parentRef string) {
+	parentID, err := strconv.ParseInt(strings.TrimSpace(parentRef), 10, 64)
+	if err != nil || parentID <= 0 || s.m == nil || s.m.pg == nil {
+		return
+	}
+	var project string
+	err = s.m.pg.QueryRow(`SELECT project_id FROM ent_project_tasks WHERE task_id=$1 LIMIT 1`, parentID).Scan(&project)
+	if err != nil || project == "" {
+		return
+	}
+	_, _ = s.m.pg.Exec(`INSERT INTO ent_project_tasks (project_id, task_id)
+SELECT $1, $2 WHERE NOT EXISTS (SELECT 1 FROM ent_project_tasks WHERE task_id=$2)`, project, childID)
 }
 
 func (s *Server) toolPauseTask() actool.CoreTool {

@@ -182,6 +182,9 @@ CREATE TABLE IF NOT EXISTS exploration_nodes (
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     completed_at   TIMESTAMPTZ,
     CONSTRAINT ck_node_kind CHECK (kind IN ('begin','goal','intent','fact','finding','hint','digest')),
+    -- payload.subtype may be hypothesis, capability, gate_constant,
+    -- target_fingerprint or discovery_coverage. Those ledgers stay inside
+    -- kind=fact and do not add tables.
     CONSTRAINT ck_node_state CHECK (
         (kind='begin'   AND state IN ('open')) OR
         (kind='intent'  AND state IN ('open','running','paused','done','blocked','exhausted','stopped','deleted')) OR

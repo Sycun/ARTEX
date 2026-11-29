@@ -29,6 +29,8 @@ func (t *ToolSet) SetTrafficProofChecker(fn func(ctx context.Context, trafficID 
 	t.trafficProofChecker = fn
 }
 
+func (t *ToolSet) SetGateConstantStrict(strict bool) { t.strictGateConstant = &strict }
+
 func normalizeFactSource(s string) (string, error) {
 	norm := strings.ToLower(strings.TrimSpace(s))
 	if norm == "" {

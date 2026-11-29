@@ -76,8 +76,8 @@ type Worker struct {
 	noaEnabledFn func() bool
 	// maxTokensFn resolves the per-reply output cap in tokens, on the same
 	// per-run basis. nil or 0 = send no cap and let the endpoint decide.
-	maxTokensFn func() int
-	triage      TriageClient
+	maxTokensFn  func() int
+	triage       TriageClient
 	lessonsBlock string
 }
 

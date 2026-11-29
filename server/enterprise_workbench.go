@@ -107,7 +107,7 @@ func classifyWorkbench(method, path string, q url.Values) (kind, resource string
 				return "task", id, true
 			}
 		case http.MethodPost, http.MethodDelete:
-			if sub == "credentials" || strings.HasPrefix(sub, "credentials/") {
+			if sub == "credentials" || strings.HasPrefix(sub, "credentials/") || sub == "retarget" || sub == "extend" {
 				return "task", id, true
 			}
 		}

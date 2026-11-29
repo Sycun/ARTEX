@@ -38,3 +38,14 @@ const (
 	RelProves      = "proves"
 	RelCovers      = "covers" // digest --covers--> member (cold-digest-spec §1); source of truth for "which digest folds node X"
 )
+
+// Fact payload subtypes. These live in exploration_nodes.payload.subtype and do
+// not add tables or change ck_node_kind. Monthly partitions of activity,
+// ent_audit and llm_records are unaffected.
+const (
+	FactSubtypeHypothesis        = "hypothesis"
+	FactSubtypeCapability        = "capability"
+	FactSubtypeGateConstant      = "gate_constant"
+	FactSubtypeTargetFingerprint = "target_fingerprint"
+	FactSubtypeDiscoveryCoverage = "discovery_coverage"
+)
