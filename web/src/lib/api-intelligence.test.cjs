@@ -26,6 +26,7 @@ function client(mock, payload) {
       if (id === "@/lib/mock/enabled") return { MOCK: mock };
       if (id === "@/lib/mock/handler") return { mockHandle };
       if (id === "@/lib/sse") return { SSEStream: class SSEStream {} };
+      if (id === "@/i18n/config") return require("../i18n/config.ts");
       throw new Error(`Unexpected runtime import: ${id}`);
     },
     fetch: async () => {

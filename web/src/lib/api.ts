@@ -5,6 +5,7 @@
 
 import { auth } from "@/lib/auth";
 import type { ChatMention } from "@/lib/chat-mentions";
+import { LOCALE_STORAGE_KEY, resolveLocale } from "@/i18n/config";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle, mockTaskFileURL } from "@/lib/mock/handler";
 import { SSEStream } from "@/lib/sse";
@@ -163,7 +164,7 @@ export function downloadFilename(contentDisposition: string, fallback: string): 
 const getToken = auth.getToken;
 
 let basicAuthReloading = false;
-const basicAuthProbe: Promise<void> | null = null;
+let basicAuthProbe: Promise<void> | null = null;
 
 // Renew the outer gate through a page navigation, where the browser can send
 // Basic credentials without replacing an API request's Bearer authorization.
@@ -254,6 +255,19 @@ export class ApiError extends Error {
   }
 }
 
+// The UI locale, sent on every API call. The backend uses it to choose the language
+// the task's LLM agents write in (English UI -> English output). Reads are guarded:
+// storage can be unavailable (private windows, blocked site data).
+export function uiLocaleHeader(): Record<string, string> {
+  let stored: string | null = null;
+  try {
+    stored = globalThis.localStorage?.getItem(LOCALE_STORAGE_KEY) ?? null;
+  } catch {
+    stored = null;
+  }
+  return { "X-Artex-Locale": resolveLocale(stored) };
+}
+
 export async function http<T>(path: string, init?: RequestInit): Promise<T> {
   if (MOCK) return mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
   const enterprise = auth.hasEnterpriseSession();
@@ -262,6 +276,7 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: {
       ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      ...uiLocaleHeader(),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(init?.headers as Record<string, string> | undefined),
     },
@@ -330,15 +345,33 @@ export function sseUrl(path: string): string {
 }
 
 export function openSSE(path: string): SSEStream {
-  return new SSEStream(
+  const source = new SSEStream(
     sseUrl(path),
     () => auth.getToken(),
-    () => {
+    (response) => {
+      if (response?.headers.get("X-Artex-Auth") === "basic") {
+        if (!basicAuthReloading) {
+          basicAuthReloading = true;
+          window.location.reload();
+        }
+        return;
+      }
+      if (basicAuthReloading) return;
       if (auth.hasEnterpriseSession()) auth.clearStoredToken();
       else auth.clearToken();
       window.location.href = "/login";
     },
   );
+  source.addEventListener("error", () => {
+    if (basicAuthProbe !== null || basicAuthReloading) return;
+    basicAuthProbe = apiFetch("/api/auth/status", { cache: "no-store" })
+      .then(() => undefined)
+      .catch(() => undefined)
+      .finally(() => {
+        basicAuthProbe = null;
+      });
+  });
+  return source;
 }
 
 const get = <T>(p: string) => http<T>(p);

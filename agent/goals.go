@@ -122,7 +122,10 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 	// session id（它只在有 writer 时才挂，见 agentcore.Prompt）。显式挂一个稳定 id。
 	ctx = transcript.WithSessionID(ctx, fmt.Sprintf("exp%d-goals", ts.ID()))
 	tsx := &ToolSet{as: as, ts: ts, taskID: taskID, worker: "goals"}
-	sys := renderSystem("goals", goalsDefaultTmpl, GoalsVars{DataDir: dataDir, Now: nowStr()})
+	// Description rides in the user message (same channel as the goal), NOT via the
+	// {{.EngagementDescription}} template var — else a prompt that references the var
+	// would inject the description twice. System prompt stays pure static instructions.
+	sys := renderSystem("goals", goalsDefaultTmpl, GoalsVars{DataDir: dataDir, Now: nowStr()}) + OutputLangDirective(outputLangFrom(ctx))
 	tools := []actool.CoreTool{tsx.setGoals(), tsx.setConstraints()}
 	if as != nil && taskID > 0 {
 		tools = append(tools, tsx.addTaskScope())

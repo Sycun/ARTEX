@@ -20,6 +20,8 @@ function client(fetch) {
       if (id === "@/lib/auth") return { auth: { getToken: () => "test-admin-token", hasEnterpriseSession: () => false } };
       if (id === "@/lib/mock/enabled") return { MOCK: false };
       if (id === "@/lib/mock/handler") return { mockHandle: () => assert.fail("unexpected demo request") };
+      if (id === "@/lib/sse") return { SSEStream: class SSEStream {} };
+      if (id === "@/i18n/config") return require("../i18n/config.ts");
       throw new Error(`Unexpected runtime import: ${id}`);
     },
     fetch,

@@ -43,6 +43,7 @@ type WebSearchOpts struct {
 }
 
 type Worker struct {
+	outputLang      string // see OutputLangDirective ("zh" or "en")
 	findingRecorder FindingRecorder
 	prov            llm.Provider
 	model           string
@@ -369,16 +370,20 @@ func cachePrefixEnabled() bool {
 // leave the cached prefix. Joining the two segments with "\n\n" reproduces the
 // unsplit text.
 func workerPrompt(sysBody string, def DeferredInfo, split bool) (system []string, boundary int) {
+	return workerPromptWithLang(sysBody, def, split, "")
+}
+
+func workerPromptWithLang(sysBody string, def DeferredInfo, split bool, outputLang string) (system []string, boundary int) {
 	if !split {
-		return deferredSystem(sysBody, def)
+		return deferredSystemWithLang(sysBody, def, outputLang)
 	}
 	const marker = "\n\n**中间产物输出规约**"
 	idx := strings.Index(sysBody, marker)
 	if idx < 0 {
-		return deferredSystem(sysBody, def)
+		return deferredSystemWithLang(sysBody, def, outputLang)
 	}
 	static := sysBody[:idx]
-	dynamic := sysBody[idx:] + def.FindingGuidance + def.CaseGuidance + def.IntelligenceGuidance
+	dynamic := sysBody[idx:] + def.FindingGuidance + def.CaseGuidance + def.IntelligenceGuidance + OutputLangDirective(outputLang)
 	dyn := strings.TrimPrefix(dynamic, "\n\n")
 	block := actool.RenderDeferredToolsBlock(def.GlobalNames)
 	if block == "" {
@@ -526,7 +531,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	}
 	sysBody += frameLessonsBlock(w.lessonsBlock)
 	sysBody += "\n\n开始执行上面这条意图：只做它、只产生事实、assets、finding、做完即停。"
-	system, boundary := workerPrompt(sysBody, def, cachePrefixEnabled())
+	system, boundary := workerPromptWithLang(sysBody, def, cachePrefixEnabled(), w.outputLang)
 	// 任务级 deadline(经 ctx 注入)夹逼本 run 的墙钟预算 + 决定收尾词(见 taskclock.go)。
 	tc := taskClockFrom(ctx)
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, w.runTimeout)
@@ -640,3 +645,6 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	_, reason, err := captureRunSession(ctx, s, input, emitWrap)
 	return reason, tsx.Writes(), err
 }
+
+// SetOutputLang sets the language this agent writes in ("zh" or "en").
+func (a *Worker) SetOutputLang(lang string) { a.outputLang = NormalizeOutputLang(lang) }

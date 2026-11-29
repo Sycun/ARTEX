@@ -25,6 +25,8 @@ vm.runInNewContext(
       if (id === "@/lib/auth") return { auth: { getToken: () => null, hasEnterpriseSession: () => false } };
       if (id === "@/lib/mock/enabled") return { MOCK: true };
       if (id === "@/lib/mock/handler") return { mockHandle };
+      if (id === "@/lib/sse") return { SSEStream: class SSEStream {} };
+      if (id === "@/i18n/config") return require("../i18n/config.ts");
       throw new Error(`Unexpected import: ${id}`);
     },
     fetch: () => {

@@ -23,6 +23,7 @@ import (
 // assets, judges whether the task goal is met, and emits 0..N exploration intents
 // into the frontier. It is the sole intent generator.
 type Planner struct {
+	outputLang        string // see OutputLangDirective ("zh" or "en")
 	findingRecorder   FindingRecorder
 	triage            TriageClient
 	lessonsBlock      string
@@ -457,7 +458,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,框定探索边界
 	}
 	sysBody += frameLessonsBlock(p.lessonsBlock)
-	system, boundary := deferredSystem(sysBody, def)
+	system, boundary := deferredSystemWithLang(sysBody, def, p.outputLang)
 	// planner 无自身墙钟预算;有 deadline 时把 MaxDuration 夹逼到剩余,让在跑的规划轮在
 	// 任务到点时进收尾(因超时→任务超时词,因步数→per-run 词)。
 	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, 0)
@@ -540,3 +541,6 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 
 // SetLessonsBlock attaches the RSI lessons block rendered for this task.
 func (p *Planner) SetLessonsBlock(block string) { p.lessonsBlock = block }
+
+// SetOutputLang sets the language this agent writes in ("zh" or "en").
+func (p *Planner) SetOutputLang(lang string) { p.outputLang = NormalizeOutputLang(lang) }

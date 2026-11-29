@@ -84,7 +84,7 @@ export class SSEStream extends EventTarget {
   constructor(
     private url: string,
     private getToken: () => string | null,
-    private unauthorized: () => void,
+    private unauthorized: (response?: Response) => void,
   ) {
     super();
     this.lastEventID = "";
@@ -121,7 +121,7 @@ export class SSEStream extends EventTarget {
       if (response.status === 401 || response.status === 403 || response.status === 204) {
         if (response.status !== 204) this.event(new Event("error"));
         this.close();
-        if (response.status === 401) this.unauthorized();
+        if (response.status === 401) this.unauthorized(response);
         return;
       }
       if (

@@ -31,6 +31,8 @@ function client(fetch, { enterprise = false } = {}) {
       if (id === "@/lib/auth") return auth;
       if (id === "@/lib/mock/enabled") return { MOCK: false };
       if (id === "@/lib/mock/handler") return { mockHandle: () => assert.fail("unexpected mock request") };
+      if (id === "@/lib/sse") return { SSEStream: EventSource };
+      if (id === "@/i18n/config") return require("../i18n/config.ts");
       throw new Error(`Unexpected import: ${id}`);
     },
     fetch: async (...args) => { state.requests.push(args); return fetch(...args); },
