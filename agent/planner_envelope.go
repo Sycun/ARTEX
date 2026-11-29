@@ -12,8 +12,10 @@ import (
 // goal is restated after the situational data.
 func plannerRoundInput(lead, situational, todos, goal, constraints string) string {
 	return lead + situational + "\n\nJudge the goals from the situation above. When a goal is [truly met] (the goal's deliverable obtained / the goal's vulnerability confirmed), mark each with prove_goal. **Hard floor: as long as the goal is unmet and there are currently no open or running intents (frontier_open=0 and running_intents is empty), this round must produce at least one intent advancing toward the goal — at that point there is no running work to wait for and no queued direction, so producing 0 intents = the task stalls. Only when open/running intents are already advancing, or the goal is met, may this round produce no new intents.**" +
-		todos + plannerGoalAnchor(goal, constraints)
+		statefulLeasePrompt + todos + plannerGoalAnchor(goal, constraints)
 }
+
+const statefulLeasePrompt = "\n\nHost mutation leases: read lease_status and the mutation_leases field before changing a host. A stale lease may be taken after its heartbeat exceeds ttl. If another intent blocks the host, kill_work that holder or wait_for_lease; do not poll."
 
 func plannerGoalAnchor(goal, constraints string) string {
 	var b strings.Builder

@@ -252,6 +252,8 @@ const workerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 
 完成本意图后用一句话总结你做了什么、写回了哪些事实。
 
+Host mutation leases: read lease_status and the mutation_leases field before changing a host. A stale lease may be taken after its heartbeat exceeds ttl. If another intent blocks the host, kill_work that holder or wait_for_lease; do not poll.
+
 Declare the source of every recorded fact: target_response, tool_output, third_party_intel, operator_input, inference.`
 
 // workerTrafficBlock is 段 [B]: the traffic-tool note, code-injected only when
