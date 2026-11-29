@@ -19,6 +19,7 @@ import { FindingReport } from "@/components/enterprise/finding-report";
 import { useWorkbench } from "@/components/enterprise/workbench";
 import { FindingCaseList } from "@/components/finding-case-list";
 import { StatusBadge } from "@/components/status-badge";
+import { TablePagination } from "@/components/table-pagination";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -176,6 +177,7 @@ export function FindingsTab({ taskId }: { taskId: string }) {
 
   const { t } = useTranslation();
   const [findings, setFindings] = React.useState<Finding[]>([]);
+  const [rawOpen, setRawOpen] = React.useState(false);
   const [severity, setSeverity] = React.useState<"all" | Severity>("all");
   const [search, setSearch] = React.useState("");
   const [query, setQuery] = React.useState("");
@@ -382,7 +384,7 @@ export function FindingsTab({ taskId }: { taskId: string }) {
           />
         </div>
       ))}
-      <details>
+      <details onToggle={(event) => setRawOpen(event.currentTarget.open)}>
         <summary className="cursor-pointer text-sm text-muted-foreground">{ui("screen.26dd913780e063")}</summary>
         <Card className="overflow-hidden py-0">
           <CardContent className="px-0">
@@ -403,17 +405,126 @@ export function FindingsTab({ taskId }: { taskId: string }) {
                 )}
               </span>
             </div>
-            {items.map((f) => (
-              <Row key={f.id} f={f} contextTaskId={taskId} onStatus={onStatus} canCompose={bench?.can_edit === true} />
-            ))}
-            {items.length === 0 && (
-              <p className="px-4 py-8 text-center text-sm text-muted-foreground">
-                {severity !== "all" || query ? ui("screen.b63efe5bc2266d") : ui("screen.acb274237b1913")}
-              </p>
+            {rawOpen ? (
+              <TaskFindingRows
+                key={JSON.stringify([taskId, severity, query, sortPreference])}
+                taskId={taskId}
+                severity={severity}
+                query={query}
+                sort={sortPreference.field}
+                order={sortPreference.direction}
+                canCompose={bench?.can_edit === true}
+              />
+            ) : (
+              <>
+                {items.map((f) => (
+                  <Row key={f.id} f={f} contextTaskId={taskId} onStatus={onStatus} canCompose={bench?.can_edit === true} />
+                ))}
+                {items.length === 0 && (
+                  <p className="px-4 py-8 text-center text-sm text-muted-foreground">
+                    {severity !== "all" || query ? ui("screen.b63efe5bc2266d") : ui("screen.acb274237b1913")}
+                  </p>
+                )}
+              </>
             )}
           </CardContent>
         </Card>
       </details>
     </div>
+  );
+}
+
+function TaskFindingRows({
+  taskId,
+  severity,
+  query,
+  sort,
+  order,
+  canCompose,
+}: {
+  taskId: string;
+  severity: "all" | Severity;
+  query: string;
+  sort: FindingSortField;
+  order: "asc" | "desc";
+  canCompose: boolean;
+}) {
+  const { ui, liveUI } = useUITranslation();
+  const { t } = useTranslation();
+  const [page, setPage] = React.useState(1);
+  const [pageSize, setPageSize] = React.useState(20);
+  const [data, setData] = React.useState<{ items: Finding[]; total: number } | null>(null);
+  const [error, setError] = React.useState(false);
+
+  React.useEffect(() => {
+    let active = true;
+    let loading = false;
+    const load = async () => {
+      if (loading) return;
+      loading = true;
+      try {
+        const result = await api.taskFindingsPage(taskId, page, pageSize, { severity, query, sort, order });
+        if (active) {
+          setData(result);
+          setError(false);
+        }
+      } catch {
+        if (active) setError(true);
+      } finally {
+        loading = false;
+      }
+    };
+    void load();
+    const timer = setInterval(load, 3000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [taskId, page, pageSize, severity, query, sort, order]);
+
+  const onStatus = React.useCallback(
+    async (f: Finding, next: FindingStatus) => {
+      if (f.inherited || !f.finding_id || next === f.status) return;
+      const prev = f.status;
+      setData((cur) => cur && { ...cur, items: cur.items.map((x) => (x.id === f.id ? { ...x, status: next } : x)) });
+      try {
+        await api.setFindingStatus(f.finding_id, next);
+        toast.success(liveUI("screen.caef7e7d3c7ddb", { v0: statusMeta("finding", next, t).label }));
+      } catch (e) {
+        setData((cur) => cur && { ...cur, items: cur.items.map((x) => (x.id === f.id ? { ...x, status: prev } : x)) });
+        toast.error(liveUI("screen.4f2e8a8d4cb328") + (e as Error).message);
+      }
+    },
+    [t, liveUI],
+  );
+
+  return (
+    <section>
+      {data?.items.map((finding) => (
+        <Row key={finding.id} f={finding} contextTaskId={taskId} onStatus={onStatus} canCompose={canCompose} />
+      ))}
+      {data?.total === 0 && (
+        <p className="px-4 py-8 text-center text-sm text-muted-foreground">
+          {severity !== "all" || query ? ui("screen.b63efe5bc2266d") : ui("screen.acb274237b1913")}
+        </p>
+      )}
+      {!data && (
+        <p className="px-4 py-8 text-center text-sm text-muted-foreground">
+          {error ? t("taskFindings.loadFailed") : t("taskFindings.loading")}
+        </p>
+      )}
+      {data && (
+        <TablePagination
+          page={page}
+          pageSize={pageSize}
+          total={data.total}
+          onPageChange={setPage}
+          onPageSizeChange={(size) => {
+            setPageSize(size);
+            setPage(1);
+          }}
+        />
+      )}
+    </section>
   );
 }

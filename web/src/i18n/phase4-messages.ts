@@ -92,6 +92,8 @@ export const phase4Messages = {
   "findingExport.successToast": ["Markdown 报告已导出", "Markdown report exported"],
   "findingExport.failedToast": ["导出报告失败：{{error}}", "Failed to export report: {{error}}"],
   "findingExport.retryLater": ["请稍后重试", "Please try again later"],
+  "taskFindings.loading": ["加载中…", "Loading…"],
+  "taskFindings.loadFailed": ["加载失败", "Failed to load"],
   "chatBridge.test": ["测试连接", "Test connection"],
   "chatBridge.saved": ["Chat Bridge 已保存", "Chat Bridge saved"],
   "chatBridge.tested": ["连接成功", "Connection succeeded"],

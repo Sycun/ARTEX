@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { TablePagination } from "@/components/table-pagination";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -139,11 +140,13 @@ type PendingDelete =
 // requests — this is pure aggregation over props.
 function SkillsOverview({
   skills,
-  missing,
+  missingTotal,
+  missingCalls,
   onSelect,
 }: {
   skills: SkillItem[];
-  missing: MissingSkill[];
+  missingTotal: number;
+  missingCalls: number;
   onSelect: (name: string) => void;
 }) {
   const { ui } = useUITranslation();
@@ -157,7 +160,6 @@ function SkillsOverview({
       .filter((s) => s.last_used)
       .sort((a, b) => (a.last_used! < b.last_used! ? 1 : -1))
       .slice(0, 6);
-    const missingCalls = missing.reduce((n, m) => n + m.calls, 0);
     return {
       totalCalls,
       usedCount: used.length,
@@ -165,9 +167,8 @@ function SkillsOverview({
       topCalls: ranked[0]?.calls ?? 0,
       neverUsed,
       recent,
-      missingCalls,
     };
-  }, [skills, missing]);
+  }, [skills]);
 
   if (skills.length === 0) {
     return (
@@ -191,8 +192,8 @@ function SkillsOverview({
     },
     {
       label: ui("screen.6a07e4eeac7cc5"),
-      value: agg.missingCalls,
-      hint: missing.length > 0 ? ui("screen.fc19cf1bfcf490", { v0: missing.length }) : ui("screen.484d55613910eb"),
+      value: missingCalls,
+      hint: missingTotal > 0 ? ui("screen.fc19cf1bfcf490", { v0: missingTotal }) : ui("screen.484d55613910eb"),
     },
   ];
 
@@ -358,9 +359,14 @@ export default function SkillsPage() {
   const [usageCalls, setUsageCalls] = React.useState<SkillCall[]>([]);
   const [usageLoading, setUsageLoading] = React.useState(false);
   const [missing, setMissing] = React.useState<MissingSkill[]>([]);
+  const [missingPage, setMissingPage] = React.useState(1);
+  const [missingTotal, setMissingTotal] = React.useState(0);
+  const [missingCalls, setMissingCalls] = React.useState(0);
+  const [missingRevision, setMissingRevision] = React.useState(0);
 
   // ── Data ──────────────────────────────────────────────────────────────────
   const load = React.useCallback(() => {
+    setMissingRevision((value) => value + 1);
     api
       .agents()
       .then(setAgents)
@@ -368,10 +374,6 @@ export default function SkillsPage() {
     api
       .mcpServers()
       .then(setMcpOptions)
-      .catch(() => {});
-    api
-      .missingSkills()
-      .then(setMissing)
       .catch(() => {});
     api
       .skills()
@@ -390,6 +392,25 @@ export default function SkillsPage() {
   React.useEffect(() => {
     load();
   }, [load]);
+
+  React.useEffect(() => {
+    if (missingRevision === 0) return;
+    let active = true;
+    api
+      .missingSkills(missingPage)
+      .then((result) => {
+        if (!active) return;
+        setMissing(result.missing);
+        setMissingTotal(result.total);
+        setMissingCalls(result.totalCalls);
+      })
+      .catch(() => {
+        // Keep the last successful summary until the next refresh.
+      });
+    return () => {
+      active = false;
+    };
+  }, [missingPage, missingRevision]);
 
   // ── Upload a .zip skill ───────────────────────────────────────────────────
   async function uploadZip(file: File, overwrite = false) {
@@ -818,17 +839,17 @@ export default function SkillsPage() {
           <p className="text-muted-foreground text-xs">{ui("screen.123b6f895deb73")}</p>
         </div>
         {/* 缺口清单：agent 点名调用、但库里没有的 skill —— 直接是该补什么的依据。 */}
-        {missing.length > 0 && (
+        {missingTotal > 0 && (
           <Popover>
             <PopoverTrigger asChild>
               <Button size="sm" variant="outline" className="ml-auto">
                 <AlertTriangleIcon className="size-3.5 text-amber-500" />
-                {missing.length} {ui("screen.8636ddf3cecf1b")}
+                {missingTotal} {ui("screen.8636ddf3cecf1b")}
               </Button>
             </PopoverTrigger>
             <PopoverContent align="end" className="w-80">
               <p className="mb-2 text-xs text-muted-foreground">{ui("screen.9d47262a9aa6dd")}</p>
-              <div className="space-y-1">
+              <div className="max-h-80 space-y-1 overflow-y-auto">
                 {missing.map((m) => (
                   <div key={m.skill} className="flex items-center gap-2 text-sm">
                     <code className="min-w-0 flex-1 truncate font-mono text-xs" title={m.skill}>
@@ -841,6 +862,14 @@ export default function SkillsPage() {
                   </div>
                 ))}
               </div>
+              <TablePagination
+                page={missingPage}
+                pageSize={20}
+                total={missingTotal}
+                onPageChange={setMissingPage}
+                onPageSizeChange={() => setMissingPage(1)}
+                pageSizeOptions={[20]}
+              />
             </PopoverContent>
           </Popover>
         )}
@@ -981,7 +1010,8 @@ export default function SkillsPage() {
           {!selected && (
             <SkillsOverview
               skills={skills}
-              missing={missing}
+              missingTotal={missingTotal}
+              missingCalls={missingCalls}
               onSelect={(name) => setSelected({ skill: name, path: null })}
             />
           )}
