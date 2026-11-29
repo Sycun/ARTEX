@@ -43,11 +43,13 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { useQueryState } from "@/hooks/use-query-state";
 import { useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
-import { useActiveCompany } from "@/stores/company/company-store";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
+import { updateQuery } from "@/lib/navigation";
 import { SEVERITY_FILTER_OPTIONS, statusMeta } from "@/lib/status";
+import { useActiveCompany } from "@/stores/company/company-store";
 import type {
   ActiveFindingRetest,
   Finding,
@@ -142,7 +144,8 @@ export default function FindingsPage() {
   const { ui, liveUI } = useUITranslation();
 
   const { t } = useTranslation();
-  const [view, setView] = React.useState<FindingView>("cases");
+  const [viewRaw, setView] = useQueryState("view", "cases", FINDING_VIEWS);
+  const view = viewRaw as FindingView;
   const [severity, setSeverity] = React.useState<"all" | Severity>("all");
   const [status, setStatus] = React.useState<"all" | FindingStatus>("all");
   const [verification, setVerification] = React.useState("all");
@@ -222,6 +225,7 @@ export default function FindingsPage() {
 
   React.useEffect(() => {
     const raw = getLocalStorageValue(FINDING_LIST_PREFERENCE_KEY);
+    let restoredView: FindingView = "cases";
     if (raw) {
       try {
         const parsed = JSON.parse(raw) as {
@@ -232,7 +236,7 @@ export default function FindingsPage() {
           task?: unknown;
           sort?: unknown;
         };
-        if (FINDING_VIEWS.includes(parsed.view as FindingView)) setView(parsed.view as FindingView);
+        if (FINDING_VIEWS.includes(parsed.view as FindingView)) restoredView = parsed.view as FindingView;
         if (parsed.severity === "all" || SEVERITIES.includes(parsed.severity as Severity)) {
           setSeverity(parsed.severity as "all" | Severity);
         }
@@ -245,6 +249,9 @@ export default function FindingsPage() {
       } catch {
         // Ignore malformed or legacy preferences and retain the defaults.
       }
+    }
+    if (!new URLSearchParams(window.location.search).has("view")) {
+      updateQuery({ view: restoredView }, "replace");
     }
     setPreferencesHydrated(true);
   }, []);

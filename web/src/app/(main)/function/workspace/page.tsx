@@ -1,8 +1,6 @@
 "use client";
 import * as React from "react";
 
-import { useSearchParams } from "next/navigation";
-
 import {
   DownloadIcon,
   FileIcon,
@@ -23,6 +21,7 @@ import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { useQueryState } from "@/hooks/use-query-state";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import type { WorkspaceEntry, WorkspaceFile } from "@/lib/types";
@@ -52,11 +51,10 @@ type EditState = {
 };
 
 function WorkspaceInner() {
-  const searchParams = useSearchParams();
-  const requestedPath = searchParams.get("path") ?? "";
   const { ui, liveUI } = useUITranslation();
 
-  const [path, setPath] = React.useState("");
+  const [path, setPath] = useQueryState("path", "");
+  const [dirPath, setDirPath] = React.useState("");
   const [entries, setEntries] = React.useState<WorkspaceEntry[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [edit, setEdit] = React.useState<EditState | null>(null);
@@ -64,38 +62,45 @@ function WorkspaceInner() {
   const [mkdirName, setMkdirName] = React.useState("");
   const uploadRef = React.useRef<HTMLInputElement>(null);
 
+  const loadSequence = React.useRef(0);
   const load = React.useCallback(
     (p: string) => {
+      const sequence = ++loadSequence.current;
       setLoading(true);
       api
         .workspaceList(p)
         .then((r) => {
+          if (sequence !== loadSequence.current) return;
           setEntries(r.entries);
-          setPath(r.path);
+          setDirPath(r.path);
         })
         .catch((e) => toast.error(liveUI("screen.d9861c29979739", { v0: (e as Error).message })))
-        .finally(() => setLoading(false));
+        .finally(() => {
+          if (sequence === loadSequence.current) setLoading(false);
+        });
     },
     [liveUI],
   );
 
   React.useEffect(() => {
     let alive = true;
+    const sequence = ++loadSequence.current;
+    setLoading(true);
     // A path may identify a file or a directory. Directory listing wins;
     // otherwise open the file and show its containing directory.
     void api
-      .workspaceList(requestedPath)
+      .workspaceList(path)
       .then((result) => {
-        if (!alive) return;
+        if (!alive || sequence !== loadSequence.current) return;
         setEntries(result.entries);
-        setPath(result.path);
+        setDirPath(result.path);
         setLoading(false);
       })
       .catch(async () => {
-        if (!alive) return;
-        load(requestedPath.split("/").slice(0, -1).join("/"));
+        if (!alive || sequence !== loadSequence.current) return;
+        load(path.split("/").slice(0, -1).join("/"));
         try {
-          const file = await api.workspaceRead(requestedPath);
+          const file = await api.workspaceRead(path);
           if (alive) setEdit({ file, content: file.content ?? "", dirty: false, saving: false });
         } catch (error) {
           if (alive) toast.error((error as Error).message);
@@ -103,11 +108,12 @@ function WorkspaceInner() {
       });
     return () => {
       alive = false;
+      loadSequence.current++;
     };
-  }, [load, requestedPath]);
+  }, [load, path]);
 
   const crumbs = React.useMemo(() => {
-    const parts = path ? path.split("/") : [];
+    const parts = dirPath ? dirPath.split("/") : [];
     const acc: { name: string; path: string }[] = [{ name: ui("screen.6fed7e86016823"), path: "" }];
     let cur = "";
     for (const part of parts) {
@@ -115,7 +121,7 @@ function WorkspaceInner() {
       acc.push({ name: part, path: cur });
     }
     return acc;
-  }, [path, ui]);
+  }, [dirPath, ui]);
 
   const openFile = (e: WorkspaceEntry) => {
     api
@@ -132,7 +138,7 @@ function WorkspaceInner() {
       .then(() => {
         toast.success(ui("screen.1bd91a7d0c53c9"));
         setEdit((cur) => (cur ? { ...cur, dirty: false, saving: false } : cur));
-        load(path);
+        load(dirPath);
       })
       .catch((err) => {
         toast.error(ui("screen.20e1b0f2590bc7", { v0: (err as Error).message }));
@@ -155,7 +161,7 @@ function WorkspaceInner() {
       .workspaceDelete(e.path)
       .then(() => {
         toast.success(ui("screen.077a6d37719a0e"));
-        load(path);
+        load(dirPath);
       })
       .catch((err) => toast.error(ui("screen.77dcc9d08e857c", { v0: (err as Error).message })));
   };
@@ -163,10 +169,10 @@ function WorkspaceInner() {
   const doUpload = (files: FileList | null) => {
     if (!files || files.length === 0) return;
     api
-      .workspaceUpload(path, Array.from(files))
+      .workspaceUpload(dirPath, Array.from(files))
       .then((r) => {
         toast.success(ui("screen.dc75e034e98100", { v0: r.uploaded }));
-        load(path);
+        load(dirPath);
       })
       .catch((err) => toast.error(ui("screen.a6794c150f204c", { v0: (err as Error).message })))
       .finally(() => {
@@ -177,14 +183,14 @@ function WorkspaceInner() {
   const doMkdir = () => {
     const name = mkdirName.trim();
     if (!name) return;
-    const target = path ? `${path}/${name}` : name;
+    const target = dirPath ? `${dirPath}/${name}` : name;
     api
       .workspaceMkdir(target)
       .then(() => {
         toast.success(ui("screen.c28d7343946db1"));
         setMkdirOpen(false);
         setMkdirName("");
-        load(path);
+        load(dirPath);
       })
       .catch((err) => toast.error(ui("screen.12a4969260f84f", { v0: (err as Error).message })));
   };
@@ -200,7 +206,7 @@ function WorkspaceInner() {
               {i > 0 && <span className="text-muted-foreground">/</span>}
               <button
                 type="button"
-                onClick={() => load(c.path)}
+                onClick={() => setPath(c.path)}
                 className={cn(
                   "max-w-[160px] truncate rounded px-1.5 py-0.5 hover:bg-accent",
                   i === crumbs.length - 1 ? "text-foreground font-medium" : "text-muted-foreground",
@@ -222,7 +228,7 @@ function WorkspaceInner() {
             variant="ghost"
             size="icon"
             className="size-8"
-            onClick={() => load(path)}
+            onClick={() => load(dirPath)}
             title={ui("screen.aee88743413144")}
           >
             <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} />
@@ -255,7 +261,7 @@ function WorkspaceInner() {
                   <TableCell>
                     <button
                       type="button"
-                      onClick={() => (e.dir ? load(e.path) : openFile(e))}
+                      onClick={() => (e.dir ? setPath(e.path) : openFile(e))}
                       className="flex items-center gap-2 text-left hover:underline"
                     >
                       {e.dir ? (

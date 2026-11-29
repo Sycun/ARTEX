@@ -60,9 +60,12 @@ import {
 } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useQueryState } from "@/hooks/use-query-state";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import { parseCompanyScopeText } from "@/lib/company-scope";
+import { httpHref } from "@/lib/http-href";
+import { updateQuery } from "@/lib/navigation";
 import type { Asset, Company, CompanyScopeRule } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
@@ -134,7 +137,7 @@ function AssetsContent() {
           return;
         }
         setAssetTarget({ id: asset.id, type: asset.type });
-        setTab(asset.type);
+        updateQuery({ tab: asset.type }, "replace");
         setPage(0);
         setIntelligenceAsset(null);
       })
@@ -150,7 +153,8 @@ function AssetsContent() {
   const [total, setTotal] = React.useState(0);
   const [companies, setCompanies] = React.useState<Company[]>([]);
   const [counts, setCounts] = React.useState<Record<string, number>>({});
-  const [tab, setTab] = React.useState("company");
+  const allowedTabs = React.useMemo(() => TABS(ui).map((item) => item.key), [ui]);
+  const [tab, setTab] = useQueryState("tab", "company", allowedTabs);
   const [query, setQuery] = React.useState("");
   const [loaded, setLoaded] = React.useState(false);
   const [loading, setLoading] = React.useState(false);
@@ -713,11 +717,12 @@ function AssetsContent() {
             {slice(tabData("service")).map((a) => {
               const isHttp = a.service_type === "http";
               const svc = a.service_name || (isHttp ? "http" : "") || a.service_type || "";
+              const href = isHttp ? httpHref(a.url) : undefined;
               let domainCell: React.ReactNode = "—";
-              if (isHttp && a.url) {
+              if (href) {
                 domainCell = (
                   <a
-                    href={a.url}
+                    href={href}
                     target="_blank"
                     rel="noreferrer"
                     className="text-blue-600 hover:underline dark:text-blue-400"
@@ -725,8 +730,8 @@ function AssetsContent() {
                     {a.domain || a.url}
                   </a>
                 );
-              } else if (a.domain) {
-                domainCell = a.domain;
+              } else if (a.domain || a.url) {
+                domainCell = a.domain || a.url;
               }
               return (
                 <TableRow key={a.id} className={selected.has(a.id) ? "bg-muted/40" : undefined}>

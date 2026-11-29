@@ -103,8 +103,9 @@ export const chatUIMessages = {
     "该问题中包含未在任务目标中声明的主机，可能来自目标页面内容，请谨慎核实后再在本地执行。",
     "This request mentions hosts outside the declared task goal (potentially derived from target content). Verify before running locally.",
   ],
-  "chatUI.askOperator.targetDerivedLabel": [
-    "目标外主机：{{hosts}}",
-    "Non-goal hosts: {{hosts}}",
+  "chatUI.askOperator.targetDerivedLabel": ["目标外主机：{{hosts}}", "Non-goal hosts: {{hosts}}"],
+  "chatUI.bashExit127": [
+    "Bash 返回退出码 127，请检查当前运行环境中是否安装了该命令或其解释器。",
+    "Bash reported exit code 127. Check whether the command or its interpreter is available in this runtime.",
   ],
 } satisfies Record<string, readonly [string, string]>;

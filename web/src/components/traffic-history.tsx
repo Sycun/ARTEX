@@ -51,6 +51,7 @@ import { SortableHead } from "@/components/ui/sortable-head";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useRecordHistory } from "@/hooks/use-record-history";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import { useStoredSortPreference } from "@/lib/sort-preference";
@@ -183,7 +184,7 @@ export function TrafficHistory({ taskId }: { taskId?: string }) {
   const [sort, setSort] = useStoredSortPreference<SortField>(SORT_STORAGE_KEY, SORT_FIELDS, "ts", "desc");
 
   const [traffic, setTraffic] = React.useState<TrafficResp | null>(null);
-  const [selected, setSelected] = React.useState<TrafficExchange | null>(null);
+  const [selected, setSelected] = useRecordHistory<TrafficExchange>("exchange", traffic?.exchanges ?? []);
   const [detail, setDetail] = React.useState<TrafficDetail | null>(null);
   const [detailLoading, setDetailLoading] = React.useState(false);
   const [viewTab, setViewTab] = React.useState<"exchanges" | "hooks">("exchanges");
@@ -498,419 +499,429 @@ export function TrafficHistory({ taskId }: { taskId?: string }) {
       ) : (
         <>
           {/* Toolbar */}
-      <div className="flex flex-wrap items-center gap-2">
-        {!taskScoped && (
-          <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
-            <PopoverTrigger asChild>
-              <Button variant="outline" size="sm" className="h-8">
-                <ListChecksIcon className="size-3.5" />
-                {selectedHosts.length > 0
-                  ? ui("screen.b1e47beadfd16f", { v0: selectedHosts.length })
-                  : ui("screen.d0dfdbc61da230")}
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent
-              className="w-[calc(100vw-2rem)] p-0 data-open:animate-none data-closed:animate-none sm:w-80"
-              align="start"
-              collisionPadding={16}
-            >
-              <div className="flex items-center justify-between border-b px-3 py-2">
-                <span className="text-xs font-medium text-muted-foreground">{ui("screen.0e6c18682bee41")}</span>
-                <div className="flex items-center gap-1">
-                  {hosts.length > 0 && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
+          <div className="flex flex-wrap items-center gap-2">
+            {!taskScoped && (
+              <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+                <PopoverTrigger asChild>
+                  <Button variant="outline" size="sm" className="h-8">
+                    <ListChecksIcon className="size-3.5" />
+                    {selectedHosts.length > 0
+                      ? ui("screen.b1e47beadfd16f", { v0: selectedHosts.length })
+                      : ui("screen.d0dfdbc61da230")}
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent
+                  className="w-[calc(100vw-2rem)] p-0 data-open:animate-none data-closed:animate-none sm:w-80"
+                  align="start"
+                  collisionPadding={16}
+                >
+                  <div className="flex items-center justify-between border-b px-3 py-2">
+                    <span className="text-xs font-medium text-muted-foreground">{ui("screen.0e6c18682bee41")}</span>
+                    <div className="flex items-center gap-1">
+                      {hosts.length > 0 && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              variant="ghost"
+                              size="icon-xs"
+                              onClick={() =>
+                                setHostCountSortDirection((current) => (current === "desc" ? "asc" : "desc"))
+                              }
+                              aria-label={
+                                hostCountSortDirection === "desc"
+                                  ? ui("screen.9c09feb6321670")
+                                  : ui("screen.fee4f789fe317c")
+                              }
+                            >
+                              {hostCountSortDirection === "desc" ? (
+                                <ArrowDownWideNarrowIcon />
+                              ) : (
+                                <ArrowUpNarrowWideIcon />
+                              )}
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            {ui("screen.1d69013fdfc36b")}
+                            {hostCountSortDirection === "desc"
+                              ? ui("screen.7fd0cf65b630d3")
+                              : ui("screen.6d91624318cd6e")}
+                          </TooltipContent>
+                        </Tooltip>
+                      )}
+                      {hosts.length > 0 && (
                         <Button
                           variant="ghost"
-                          size="icon-xs"
-                          onClick={() => setHostCountSortDirection((current) => (current === "desc" ? "asc" : "desc"))}
-                          aria-label={
-                            hostCountSortDirection === "desc"
-                              ? ui("screen.9c09feb6321670")
-                              : ui("screen.fee4f789fe317c")
-                          }
+                          size="sm"
+                          className="h-6 px-2 text-xs"
+                          onClick={() => setSelectedHosts(allSelected ? [] : hosts.map((h) => h.host))}
                         >
-                          {hostCountSortDirection === "desc" ? <ArrowDownWideNarrowIcon /> : <ArrowUpNarrowWideIcon />}
+                          {allSelected ? ui("screen.f4d4bae588c4c0") : ui("screen.3a5040b68abf75")}
                         </Button>
-                      </TooltipTrigger>
-                      <TooltipContent>
-                        {ui("screen.1d69013fdfc36b")}
-                        {hostCountSortDirection === "desc" ? ui("screen.7fd0cf65b630d3") : ui("screen.6d91624318cd6e")}
-                      </TooltipContent>
-                    </Tooltip>
-                  )}
-                  {hosts.length > 0 && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="h-6 px-2 text-xs"
-                      onClick={() => setSelectedHosts(allSelected ? [] : hosts.map((h) => h.host))}
-                    >
-                      {allSelected ? ui("screen.f4d4bae588c4c0") : ui("screen.3a5040b68abf75")}
-                    </Button>
-                  )}
-                </div>
-              </div>
-              <div className="max-h-64 overflow-y-auto">
-                {hosts.length === 0 ? (
-                  <div className="px-3 py-6 text-center text-xs text-muted-foreground">
-                    {ui("screen.d9b44442e02e8c")}
+                      )}
+                    </div>
                   </div>
-                ) : (
-                  sortedHosts.map((h, index) => (
-                    <label
-                      key={h.host}
-                      htmlFor={`traffic-host-${index}`}
-                      className="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-xs hover:bg-accent"
-                    >
-                      <Checkbox
-                        id={`traffic-host-${index}`}
-                        checked={selectedHosts.includes(h.host)}
-                        onCheckedChange={() =>
-                          setSelectedHosts((prev) =>
-                            prev.includes(h.host) ? prev.filter((x) => x !== h.host) : [...prev, h.host],
-                          )
-                        }
-                      />
-                      <span className="truncate font-mono">{h.host}</span>
-                      <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">{h.count}</span>
-                    </label>
-                  ))
-                )}
-              </div>
-              <div className="border-t p-2">
-                <Button
-                  variant="destructive"
-                  size="sm"
-                  className="w-full"
-                  disabled={selectedHosts.length === 0}
-                  onClick={() => {
-                    setDeleteMode("selected");
-                    setPickerOpen(false);
-                  }}
-                >
-                  {ui("screen.88b78952c85ed9")}
-                  {selectedHosts.length}
-                  {ui("punctuation.f2e44c6c95")}
-                </Button>
-              </div>
-            </PopoverContent>
-          </Popover>
-        )}
-        <div className="relative w-48">
-          <Input placeholder="host…" value={host} onChange={(e) => setHost(e.target.value)} className="h-8" />
-        </div>
-        {!taskScoped && (
-          <Button
-            variant="destructive"
-            size="sm"
-            className="h-8"
-            disabled={!hostQ || deleting}
-            title={hostQ ? undefined : ui("screen.28527602429cf4")}
-            onClick={() => setDeleteMode("filter")}
-          >
-            <Trash2Icon className="size-3.5" />
-            {ui("screen.967568fd42269f")}
-          </Button>
-        )}
-        {/* Outline rather than a second destructive button: this one ignores every
-            filter, so it must not look one mis-click away from "删除该目标". */}
-        {!taskScoped && (
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
-            disabled={!traffic?.count || deleting}
-            title={traffic?.count ? ui("screen.6e3ee1bd5ec3c5") : ui("screen.cd7dfff78c06d7")}
-            onClick={() => setDeleteMode("all")}
-          >
-            <EraserIcon className="size-3.5" />
-            {ui("screen.1b590914091ca1")}
-          </Button>
-        )}
-        <div className="relative max-w-sm flex-1">
-          <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            placeholder={ui("screen.4da8755f77bbac")}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            className="h-8 pl-8"
-          />
-        </div>
-        <Select value={method} onValueChange={setMethod}>
-          <SelectTrigger size="sm" className="w-32">
-            <SelectValue placeholder={ui("screen.22b9f0b6621280")} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{ui("screen.470f9e522dbc29")}</SelectItem>
-            {METHODS.map((m) => (
-              <SelectItem key={m} value={m}>
-                {m}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <Select value={String(size)} onValueChange={(v) => setSize(Number(v))}>
-          <SelectTrigger size="sm" className="w-28">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {PAGE_SIZES.map((n) => (
-              <SelectItem key={n} value={String(n)}>
-                {n} {ui("screen.785e3cd53901f4")}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
-          <span className="tabular-nums">
-            {rangeStart}–{rangeEnd} / {total}
-          </span>
-          <Button
-            variant="outline"
-            size="icon"
-            className="size-8"
-            disabled={page <= 0}
-            onClick={() => setPage((p) => Math.max(0, p - 1))}
-          >
-            <ChevronLeftIcon />
-          </Button>
-          <span className="tabular-nums">
-            {page + 1} / {pageCount}
-          </span>
-          <Button
-            variant="outline"
-            size="icon"
-            className="size-8"
-            disabled={page + 1 >= pageCount}
-            onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}
-          >
-            <ChevronRightIcon />
-          </Button>
-        </div>
-      </div>
-
-      {/* Advanced filters (issue #177): narrow 660k+ exchanges down to the one packet. */}
-      <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5">
-        <span className="pl-1 text-xs font-medium text-muted-foreground">{ui("screen.97a1d7b98ba6de")}</span>
-        <div className="relative w-56">
-          <Input
-            placeholder={ui("screen.5cba4dfcb02d73")}
-            value={body}
-            onChange={(e) => setBody(e.target.value)}
-            className="h-8"
-          />
-        </div>
-        <div className="relative w-52">
-          <Input
-            placeholder={ui("screen.acdead918ec785")}
-            value={path}
-            onChange={(e) => setPath(e.target.value)}
-            className="h-8"
-          />
-        </div>
-        <Select value={statusFilter} onValueChange={setStatusFilter}>
-          <SelectTrigger size="sm" className="w-28">
-            <SelectValue placeholder={ui("screen.06f7d73412128f")} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{ui("screen.27554bb50ad8e5")}</SelectItem>
-            {STATUS_BUCKETS.map((s) => (
-              <SelectItem key={s} value={s}>
-                {s}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <div className="flex items-center gap-1 text-xs text-muted-foreground">
-          <span>{ui("screen.71150dc5f9bf29")}</span>
-          <Input
-            type="number"
-            min={0}
-            placeholder={ui("screen.81ccd8b89d0289")}
-            value={respMin}
-            onChange={(e) => setRespMin(e.target.value)}
-            className="h-8 w-24"
-          />
-          <span>–</span>
-          <Input
-            type="number"
-            min={0}
-            placeholder={ui("screen.c0191c7ae4b381")}
-            value={respMax}
-            onChange={(e) => setRespMax(e.target.value)}
-            className="h-8 w-24"
-          />
-        </div>
-        <Select value={rewritten} onValueChange={setRewritten}>
-          <SelectTrigger className="h-8 w-36">
-            <SelectValue placeholder={ui("traffic.rewriteFilter")} />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{ui("traffic.rewriteAll")}</SelectItem>
-            <SelectItem value="rewritten">{ui("traffic.rewriteOnly")}</SelectItem>
-            <SelectItem value="original">{ui("traffic.rewriteOriginal")}</SelectItem>
-          </SelectContent>
-        </Select>
-        <TrafficHarActions
-          query={new URLSearchParams({
-            ...(taskId ? { task_id: taskId } : {}),
-            ...(hostQ ? { host: hostQ } : {}),
-            ...(method !== "all" ? { method } : {}),
-            ...(queryQ ? { q: queryQ } : {}),
-            ...(bodyQ ? { body: bodyQ } : {}),
-            ...(pathQ ? { path: pathQ } : {}),
-            ...(statusFilter !== "all" ? { status: statusFilter } : {}),
-            ...(rewritten !== "all" ? { rewritten } : {}),
-            ...(respMinQ ? { resp_min: respMinQ } : {}),
-            ...(respMaxQ ? { resp_max: respMaxQ } : {}),
-          }).toString()}
-          allowImport={!taskScoped}
-          onImported={() => setReloadTick((tick) => tick + 1)}
-        />
-        {hasAdvancedFilter ? (
-          <Button variant="ghost" size="sm" className="h-8" onClick={resetAdvancedFilters}>
-            <FilterXIcon className="size-3.5" />
-            {ui("screen.657d9cbf45ec9e")}
-          </Button>
-        ) : null}
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-sm text-muted-foreground">
-          {ui("screen.7ecf1cde648680")}
-          {selectedFlows.size} {ui("screen.68b6937344542d")}
-        </span>
-        <Button variant="outline" size="sm" disabled={selectedFlows.size === 0} onClick={() => setLinking(true)}>
-          {ui("screen.ab5bc41d5f9382")}
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={selectedFlows.size === 0 || importing}
-          onClick={() => void openRepeater([...selectedFlows.values()])}
-        >
-          {importing ? ui("screen.73a589a315aab8") : ui("screen.f69052b85f5594")}
-        </Button>
-        {selectedFlows.size > 0 ? (
-          <Button variant="ghost" size="sm" onClick={() => setSelectedFlows(new Map())}>
-            {ui("screen.a3c9748924640c")}
-          </Button>
-        ) : null}
-      </div>
-      {/* History table */}
-      <div className="flex h-[calc(100vh-15rem)] min-h-0 flex-col">
-        <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
-          <div className="min-h-0 flex-1 overflow-auto">
-            <Table>
-              <TableHeader className="sticky top-0 z-10 bg-card">
-                <TableRow>
-                  <TableHead className="w-10">
-                    <Checkbox
-                      aria-label={ui("screen.7f7a0502cab321")}
-                      checked={exchanges.length > 0 && exchanges.every((e) => selectedFlows.has(e.id))}
-                      onCheckedChange={(checked) =>
-                        setSelectedFlows((previous) => {
-                          const next = new Map(previous);
-                          for (const e of exchanges) {
-                            if (checked === true) next.set(e.id, e);
-                            else next.delete(e.id);
-                          }
-                          return next;
-                        })
-                      }
-                    />
-                  </TableHead>
-                  <TableHead className="w-44">{ui("screen.1079886b92d48a")}</TableHead>
-                  <SortableHead
-                    field="ts"
-                    label={ui("screen.8b6ff498515bcc")}
-                    activeField={sort.field}
-                    direction={sort.direction}
-                    onSort={toggleSort}
-                    className="w-36"
-                  />
-                  <TableHead className="w-44">host</TableHead>
-                  <TableHead className="w-20">{ui("screen.22b9f0b6621280")}</TableHead>
-                  <TableHead>URL</TableHead>
-                  <SortableHead
-                    field="status"
-                    label={ui("screen.06f7d73412128f")}
-                    activeField={sort.field}
-                    direction={sort.direction}
-                    onSort={toggleSort}
-                    className="w-20"
-                  />
-                  <TableHead className="w-36">content-type</TableHead>
-                  <SortableHead
-                    field="resp_len"
-                    label={ui("screen.71150dc5f9bf29")}
-                    activeField={sort.field}
-                    direction={sort.direction}
-                    onSort={toggleSort}
-                    align="right"
-                    className="w-24 text-right"
-                  />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {exchanges.map((e) => (
-                  <TableRow
-                    key={e.id}
-                    className={cn("cursor-pointer", selected?.id === e.id && "bg-accent hover:bg-accent")}
-                    onClick={() => setSelected(e)}
-                  >
-                    <TableCell>
-                      <Checkbox
-                        aria-label={ui("screen.be085904b7f30c", { v0: e.id })}
-                        checked={selectedFlows.has(e.id)}
-                        onClick={(event) => event.stopPropagation()}
-                        onCheckedChange={(checked) =>
-                          setSelectedFlows((previous) => {
-                            const next = new Map(previous);
-                            if (checked === true) next.set(e.id, e);
-                            else next.delete(e.id);
-                            return next;
-                          })
-                        }
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <TrafficID id={e.id} />
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground tabular-nums">{fmtTime(e.ts, ui)}</TableCell>
-                    <TableCell className="font-mono text-xs">{e.host}</TableCell>
-                    <TableCell>
-                      <div className="flex items-center gap-1">
-                        <MethodBadge method={e.method} />
-                        {e.rewritten ? <Badge variant="secondary">{ui("traffic.rewritten")}</Badge> : null}
+                  <div className="max-h-64 overflow-y-auto">
+                    {hosts.length === 0 ? (
+                      <div className="px-3 py-6 text-center text-xs text-muted-foreground">
+                        {ui("screen.d9b44442e02e8c")}
                       </div>
-                    </TableCell>
-                    <TableCell className="max-w-0">
-                      <span className="block truncate font-mono text-xs">{e.url}</span>
-                    </TableCell>
-                    <TableCell>
-                      <span className={cn("font-mono text-xs font-semibold tabular-nums", statusTone(e.status))}>
-                        {e.status}
-                      </span>
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">{e.content_type}</TableCell>
-                    <TableCell className="text-right text-xs tabular-nums">{fmtBytes(e.resp_len)}</TableCell>
-                  </TableRow>
+                    ) : (
+                      sortedHosts.map((h, index) => (
+                        <label
+                          key={h.host}
+                          htmlFor={`traffic-host-${index}`}
+                          className="flex cursor-pointer items-center gap-2 px-3 py-1.5 text-xs hover:bg-accent"
+                        >
+                          <Checkbox
+                            id={`traffic-host-${index}`}
+                            checked={selectedHosts.includes(h.host)}
+                            onCheckedChange={() =>
+                              setSelectedHosts((prev) =>
+                                prev.includes(h.host) ? prev.filter((x) => x !== h.host) : [...prev, h.host],
+                              )
+                            }
+                          />
+                          <span className="truncate font-mono">{h.host}</span>
+                          <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">{h.count}</span>
+                        </label>
+                      ))
+                    )}
+                  </div>
+                  <div className="border-t p-2">
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      className="w-full"
+                      disabled={selectedHosts.length === 0}
+                      onClick={() => {
+                        setDeleteMode("selected");
+                        setPickerOpen(false);
+                      }}
+                    >
+                      {ui("screen.88b78952c85ed9")}
+                      {selectedHosts.length}
+                      {ui("punctuation.f2e44c6c95")}
+                    </Button>
+                  </div>
+                </PopoverContent>
+              </Popover>
+            )}
+            <div className="relative w-48">
+              <Input placeholder="host…" value={host} onChange={(e) => setHost(e.target.value)} className="h-8" />
+            </div>
+            {!taskScoped && (
+              <Button
+                variant="destructive"
+                size="sm"
+                className="h-8"
+                disabled={!hostQ || deleting}
+                title={hostQ ? undefined : ui("screen.28527602429cf4")}
+                onClick={() => setDeleteMode("filter")}
+              >
+                <Trash2Icon className="size-3.5" />
+                {ui("screen.967568fd42269f")}
+              </Button>
+            )}
+            {/* Outline rather than a second destructive button: this one ignores every
+            filter, so it must not look one mis-click away from "删除该目标". */}
+            {!taskScoped && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                disabled={!traffic?.count || deleting}
+                title={traffic?.count ? ui("screen.6e3ee1bd5ec3c5") : ui("screen.cd7dfff78c06d7")}
+                onClick={() => setDeleteMode("all")}
+              >
+                <EraserIcon className="size-3.5" />
+                {ui("screen.1b590914091ca1")}
+              </Button>
+            )}
+            <div className="relative max-w-sm flex-1">
+              <SearchIcon className="absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                placeholder={ui("screen.4da8755f77bbac")}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                className="h-8 pl-8"
+              />
+            </div>
+            <Select value={method} onValueChange={setMethod}>
+              <SelectTrigger size="sm" className="w-32">
+                <SelectValue placeholder={ui("screen.22b9f0b6621280")} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{ui("screen.470f9e522dbc29")}</SelectItem>
+                {METHODS.map((m) => (
+                  <SelectItem key={m} value={m}>
+                    {m}
+                  </SelectItem>
                 ))}
-                {exchanges.length === 0 && (
-                  <TableRow>
-                    <TableCell colSpan={9} className="py-12 text-center text-sm text-muted-foreground">
-                      {traffic === null ? ui("screen.4927a53bcc886a") : ui("screen.2e8f51bea742fa")}
-                    </TableCell>
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>
+              </SelectContent>
+            </Select>
+            <Select value={String(size)} onValueChange={(v) => setSize(Number(v))}>
+              <SelectTrigger size="sm" className="w-28">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {PAGE_SIZES.map((n) => (
+                  <SelectItem key={n} value={String(n)}>
+                    {n} {ui("screen.785e3cd53901f4")}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <div className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+              <span className="tabular-nums">
+                {rangeStart}–{rangeEnd} / {total}
+              </span>
+              <Button
+                variant="outline"
+                size="icon"
+                className="size-8"
+                disabled={page <= 0}
+                onClick={() => setPage((p) => Math.max(0, p - 1))}
+              >
+                <ChevronLeftIcon />
+              </Button>
+              <span className="tabular-nums">
+                {page + 1} / {pageCount}
+              </span>
+              <Button
+                variant="outline"
+                size="icon"
+                className="size-8"
+                disabled={page + 1 >= pageCount}
+                onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}
+              >
+                <ChevronRightIcon />
+              </Button>
+            </div>
           </div>
-        </Card>
-      </div>
+
+          {/* Advanced filters (issue #177): narrow 660k+ exchanges down to the one packet. */}
+          <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-2 py-1.5">
+            <span className="pl-1 text-xs font-medium text-muted-foreground">{ui("screen.97a1d7b98ba6de")}</span>
+            <div className="relative w-56">
+              <Input
+                placeholder={ui("screen.5cba4dfcb02d73")}
+                value={body}
+                onChange={(e) => setBody(e.target.value)}
+                className="h-8"
+              />
+            </div>
+            <div className="relative w-52">
+              <Input
+                placeholder={ui("screen.acdead918ec785")}
+                value={path}
+                onChange={(e) => setPath(e.target.value)}
+                className="h-8"
+              />
+            </div>
+            <Select value={statusFilter} onValueChange={setStatusFilter}>
+              <SelectTrigger size="sm" className="w-28">
+                <SelectValue placeholder={ui("screen.06f7d73412128f")} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{ui("screen.27554bb50ad8e5")}</SelectItem>
+                {STATUS_BUCKETS.map((s) => (
+                  <SelectItem key={s} value={s}>
+                    {s}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <div className="flex items-center gap-1 text-xs text-muted-foreground">
+              <span>{ui("screen.71150dc5f9bf29")}</span>
+              <Input
+                type="number"
+                min={0}
+                placeholder={ui("screen.81ccd8b89d0289")}
+                value={respMin}
+                onChange={(e) => setRespMin(e.target.value)}
+                className="h-8 w-24"
+              />
+              <span>–</span>
+              <Input
+                type="number"
+                min={0}
+                placeholder={ui("screen.c0191c7ae4b381")}
+                value={respMax}
+                onChange={(e) => setRespMax(e.target.value)}
+                className="h-8 w-24"
+              />
+            </div>
+            <Select value={rewritten} onValueChange={setRewritten}>
+              <SelectTrigger className="h-8 w-36">
+                <SelectValue placeholder={ui("traffic.rewriteFilter")} />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{ui("traffic.rewriteAll")}</SelectItem>
+                <SelectItem value="rewritten">{ui("traffic.rewriteOnly")}</SelectItem>
+                <SelectItem value="original">{ui("traffic.rewriteOriginal")}</SelectItem>
+              </SelectContent>
+            </Select>
+            <TrafficHarActions
+              query={new URLSearchParams({
+                ...(taskId ? { task_id: taskId } : {}),
+                ...(hostQ ? { host: hostQ } : {}),
+                ...(method !== "all" ? { method } : {}),
+                ...(queryQ ? { q: queryQ } : {}),
+                ...(bodyQ ? { body: bodyQ } : {}),
+                ...(pathQ ? { path: pathQ } : {}),
+                ...(statusFilter !== "all" ? { status: statusFilter } : {}),
+                ...(rewritten !== "all" ? { rewritten } : {}),
+                ...(respMinQ ? { resp_min: respMinQ } : {}),
+                ...(respMaxQ ? { resp_max: respMaxQ } : {}),
+              }).toString()}
+              allowImport={!taskScoped}
+              onImported={() => setReloadTick((tick) => tick + 1)}
+            />
+            {hasAdvancedFilter ? (
+              <Button variant="ghost" size="sm" className="h-8" onClick={resetAdvancedFilters}>
+                <FilterXIcon className="size-3.5" />
+                {ui("screen.657d9cbf45ec9e")}
+              </Button>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm text-muted-foreground">
+              {ui("screen.7ecf1cde648680")}
+              {selectedFlows.size} {ui("screen.68b6937344542d")}
+            </span>
+            <Button variant="outline" size="sm" disabled={selectedFlows.size === 0} onClick={() => setLinking(true)}>
+              {ui("screen.ab5bc41d5f9382")}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={selectedFlows.size === 0 || importing}
+              onClick={() => void openRepeater([...selectedFlows.values()])}
+            >
+              {importing ? ui("screen.73a589a315aab8") : ui("screen.f69052b85f5594")}
+            </Button>
+            {selectedFlows.size > 0 ? (
+              <Button variant="ghost" size="sm" onClick={() => setSelectedFlows(new Map())}>
+                {ui("screen.a3c9748924640c")}
+              </Button>
+            ) : null}
+          </div>
+          {/* History table */}
+          <div className="flex h-[calc(100vh-15rem)] min-h-0 flex-col">
+            <Card className="flex min-h-0 flex-1 flex-col overflow-hidden py-0">
+              <div className="min-h-0 flex-1 overflow-auto">
+                <Table>
+                  <TableHeader className="sticky top-0 z-10 bg-card">
+                    <TableRow>
+                      <TableHead className="w-10">
+                        <Checkbox
+                          aria-label={ui("screen.7f7a0502cab321")}
+                          checked={exchanges.length > 0 && exchanges.every((e) => selectedFlows.has(e.id))}
+                          onCheckedChange={(checked) =>
+                            setSelectedFlows((previous) => {
+                              const next = new Map(previous);
+                              for (const e of exchanges) {
+                                if (checked === true) next.set(e.id, e);
+                                else next.delete(e.id);
+                              }
+                              return next;
+                            })
+                          }
+                        />
+                      </TableHead>
+                      <TableHead className="w-44">{ui("screen.1079886b92d48a")}</TableHead>
+                      <SortableHead
+                        field="ts"
+                        label={ui("screen.8b6ff498515bcc")}
+                        activeField={sort.field}
+                        direction={sort.direction}
+                        onSort={toggleSort}
+                        className="w-36"
+                      />
+                      <TableHead className="w-44">host</TableHead>
+                      <TableHead className="w-20">{ui("screen.22b9f0b6621280")}</TableHead>
+                      <TableHead>URL</TableHead>
+                      <SortableHead
+                        field="status"
+                        label={ui("screen.06f7d73412128f")}
+                        activeField={sort.field}
+                        direction={sort.direction}
+                        onSort={toggleSort}
+                        className="w-20"
+                      />
+                      <TableHead className="w-36">content-type</TableHead>
+                      <SortableHead
+                        field="resp_len"
+                        label={ui("screen.71150dc5f9bf29")}
+                        activeField={sort.field}
+                        direction={sort.direction}
+                        onSort={toggleSort}
+                        align="right"
+                        className="w-24 text-right"
+                      />
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {exchanges.map((e) => (
+                      <TableRow
+                        key={e.id}
+                        className={cn("cursor-pointer", selected?.id === e.id && "bg-accent hover:bg-accent")}
+                        onClick={() => setSelected(e)}
+                      >
+                        <TableCell>
+                          <Checkbox
+                            aria-label={ui("screen.be085904b7f30c", { v0: e.id })}
+                            checked={selectedFlows.has(e.id)}
+                            onClick={(event) => event.stopPropagation()}
+                            onCheckedChange={(checked) =>
+                              setSelectedFlows((previous) => {
+                                const next = new Map(previous);
+                                if (checked === true) next.set(e.id, e);
+                                else next.delete(e.id);
+                                return next;
+                              })
+                            }
+                          />
+                        </TableCell>
+                        <TableCell>
+                          <TrafficID id={e.id} />
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground tabular-nums">
+                          {fmtTime(e.ts, ui)}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">{e.host}</TableCell>
+                        <TableCell>
+                          <div className="flex items-center gap-1">
+                            <MethodBadge method={e.method} />
+                            {e.rewritten ? <Badge variant="secondary">{ui("traffic.rewritten")}</Badge> : null}
+                          </div>
+                        </TableCell>
+                        <TableCell className="max-w-0">
+                          <span className="block truncate font-mono text-xs">{e.url}</span>
+                        </TableCell>
+                        <TableCell>
+                          <span className={cn("font-mono text-xs font-semibold tabular-nums", statusTone(e.status))}>
+                            {e.status}
+                          </span>
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">{e.content_type}</TableCell>
+                        <TableCell className="text-right text-xs tabular-nums">{fmtBytes(e.resp_len)}</TableCell>
+                      </TableRow>
+                    ))}
+                    {exchanges.length === 0 && (
+                      <TableRow>
+                        <TableCell colSpan={9} className="py-12 text-center text-sm text-muted-foreground">
+                          {traffic === null ? ui("screen.4927a53bcc886a") : ui("screen.2e8f51bea742fa")}
+                        </TableCell>
+                      </TableRow>
+                    )}
+                  </TableBody>
+                </Table>
+              </div>
+            </Card>
+          </div>
         </>
       )}
 

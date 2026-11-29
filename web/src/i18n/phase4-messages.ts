@@ -117,4 +117,9 @@ export const phase4Messages = {
     "使用企业账号登录。员工进入原来的任务工作台，领导进入报告与结论，平台管理员进入管理后台。岗位由服务端认定。",
     "Sign in with your enterprise account. Analysts enter the task workbench, leaders enter reports and conclusions, and platform administrators enter the admin console. Roles are determined by the server.",
   ],
+  "llm.format.openaiCompatible": ["自定义 OpenAI 兼容接口", "Custom OpenAI-compatible"],
+  "llm.openaiCompatibleHint": [
+    "Base URL 请以 /v1 结尾（客户端会自动拼接 /chat/completions；若粘贴了完整接口地址也会自动裁剪）。留空则回退到 OpenAI 官方公共端点。",
+    "End the base URL at /v1 — the provider appends /chat/completions itself. A full endpoint URL is accepted and trimmed. Left empty, this profile uses OpenAI's public endpoint rather than your own.",
+  ],
 } as const;

@@ -1275,16 +1275,22 @@ export default function SkillsPage() {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div className="grid gap-1.5">
-                  <Label className="text-muted-foreground text-xs">license</Label>
+                  <Label htmlFor="sk-license" className="text-muted-foreground text-xs">
+                    license
+                  </Label>
                   <Input
+                    id="sk-license"
                     placeholder="MIT / Proprietary"
                     value={newLicense}
                     onChange={(e) => setNewLicense(e.target.value)}
                   />
                 </div>
                 <div className="grid gap-1.5">
-                  <Label className="text-muted-foreground text-xs">compatibility</Label>
+                  <Label htmlFor="sk-compatibility" className="text-muted-foreground text-xs">
+                    compatibility
+                  </Label>
                   <Input
+                    id="sk-compatibility"
                     placeholder={ui("screen.f5e9fd4e9c111f")}
                     value={newCompat}
                     onChange={(e) => setNewCompat(e.target.value)}

@@ -52,14 +52,17 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
+import { useQueryState } from "@/hooks/use-query-state";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { agentDisplayName } from "@/i18n/agent-display";
 import { localizedError } from "@/i18n/errors";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { mergeActivities } from "@/lib/activity-merge";
 import { api } from "@/lib/api";
+import { nextSelectedIdForAgentFilter, resolveDraftAgentKey } from "@/lib/chat-agent-filter";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
+import { updateQuery } from "@/lib/navigation";
 import { isBtwCommand } from "@/lib/side-questions";
 import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -396,23 +399,29 @@ function LLMProfileRow({
 function DraftChat({
   agents,
   profiles,
+  defaultAgentKey = null,
   onStarted,
 }: {
   agents: Agent[];
   profiles: LLMProfile[];
+  defaultAgentKey?: string | null;
   onStarted: (c: Conversation, pending?: { input?: string; attachments?: ChatAttachment[] }) => void;
 }) {
   const { t: translate } = useLiveTranslation();
-  const [agentKey, setAgentKey] = React.useState("");
+  const [agentKey, setAgentKey] = React.useState(() => resolveDraftAgentKey("", agents, defaultAgentKey, true));
   const [llmProfileId, setLlmProfileId] = React.useState<number | null>(null);
   const [input, setInput] = React.useState("");
   const [sending, setSending] = React.useState(false);
   const [uploading, setUploading] = React.useState(false);
+  const prevDefaultAgentKey = React.useRef<string | null>(defaultAgentKey);
 
-  // default the agent to Auto once agents load.
+  // Default to the active agent filter (falling back to Auto) on load and
+  // whenever the sidebar agent filter changes.
   React.useEffect(() => {
-    if (!agentKey && agents.some((a) => a.key === "auto")) setAgentKey("auto");
-  }, [agentKey, agents]);
+    const filterChanged = prevDefaultAgentKey.current !== defaultAgentKey;
+    prevDefaultAgentKey.current = defaultAgentKey;
+    setAgentKey((current) => resolveDraftAgentKey(current, agents, defaultAgentKey, filterChanged));
+  }, [agents, defaultAgentKey]);
 
   const agent = agents.find((a) => a.key === agentKey);
 
@@ -1122,20 +1131,22 @@ export default function ChatPage() {
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [convs, setConvs] = React.useState<Conversation[]>([]);
   const [agentFilter, setAgentFilter] = React.useState<string | null>(null);
-  const [selectedId, setSelectedId] = React.useState<number | null>(null);
-  const [sourceRequested, setSourceRequested] = React.useState(false);
+  const [conversationID] = useQueryState("c", "");
+  const selectedId = /^[1-9]\d*$/.test(conversationID) ? Number(conversationID) : null;
+  const setSelectedId = React.useCallback((next: React.SetStateAction<number | null>) => {
+    const raw = new URLSearchParams(window.location.search).get("c");
+    const current = raw && /^[1-9]\d*$/.test(raw) ? Number(raw) : null;
+    const id = typeof next === "function" ? next(current) : next;
+    if (id !== current) updateQuery({ c: id === null ? "" : String(id), approval: null });
+  }, []);
+  const [approvalID] = useQueryState("approval", "");
+  const sourceRequested = Boolean(approvalID);
   const [convsLoaded, setConvsLoaded] = React.useState(false);
   const selectConversation = React.useCallback(
     (id: number | null) => {
-      if (id !== selectedId) {
-        const url = new URL(window.location.href);
-        url.searchParams.delete("approval");
-        setSourceRequested(false);
-        window.history.replaceState(null, "", url);
-      }
       setSelectedId(id);
     },
-    [selectedId],
+    [setSelectedId],
   );
 
   const [renamingId, setRenamingId] = React.useState<number | null>(null);
@@ -1233,27 +1244,6 @@ export default function ChatPage() {
     });
   }, []);
 
-  // Restore the open conversation from the URL (?c=<id>) on mount, so a refresh
-  // returns to the same thread instead of the empty draft view. Runs after
-  // hydration (not a lazy useState init) to avoid a server/client mismatch.
-  React.useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    setSourceRequested(params.has("approval"));
-    const c = params.get("c");
-    const id = c ? Number(c) : NaN;
-    if (Number.isFinite(id)) setSelectedId(id);
-  }, []);
-  // Mirror the current selection into the URL (replaceState → no history spam). A
-  // selectedId with no matching conversation (e.g. a stale ?c=, or a just-created
-  // one before reloadConvs lands) simply renders the draft view — harmless — so we
-  // deliberately do NOT auto-clear it here (that raced new-conversation creation).
-  React.useEffect(() => {
-    const url = new URL(window.location.href);
-    if (selectedId != null) url.searchParams.set("c", String(selectedId));
-    else url.searchParams.delete("c");
-    window.history.replaceState(null, "", url);
-  }, [selectedId]);
-
   const selected = React.useMemo(() => convs.find((c) => c.id === selectedId) ?? null, [convs, selectedId]);
   const agentByKey = React.useMemo(() => new Map(agents.map((agent) => [agent.key, agent])), [agents]);
   const filteredConversations = React.useMemo(
@@ -1301,6 +1291,9 @@ export default function ChatPage() {
 
   function changeAgentFilter(key: string | null) {
     setAgentFilter(key);
+    if (selectedId !== null && nextSelectedIdForAgentFilter(selectedId, convs, key) === null) {
+      selectConversation(null);
+    }
     setVisibleConversationCount(CONVERSATION_LIST_PAGE);
     setSelectedConversationIds(new Set());
     setBulkDeleteOpen(false);
@@ -1622,6 +1615,7 @@ export default function ChatPage() {
             <DraftChat
               agents={chatAgents}
               profiles={profiles}
+              defaultAgentKey={agentFilter}
               onStarted={(c, pending) => {
                 if (agentFilter !== null && agentFilter !== c.agent_key) changeAgentFilter(null);
                 // Insert the new conversation immediately so `selected` resolves to

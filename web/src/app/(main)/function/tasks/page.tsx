@@ -127,6 +127,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { WorkbenchBanner, useWorkbench } from "@/components/enterprise/workbench";
+import { useQueryState } from "@/hooks/use-query-state";
 import { taskError } from "@/i18n/task-runtime";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api, type ScheduleInput } from "@/lib/api";
@@ -364,7 +365,7 @@ export default function TasksPage() {
   }, [bench, router]);
   const { t: translate, liveT } = useLiveTranslation();
   const companyId = useActiveCompanyID();
-  const [activeTab, setActiveTab] = React.useState("current");
+  const [activeTab, setActiveTab] = useQueryState("tab", "current", ["current", "archived"]);
   const [tasks, setTasks] = React.useState<Task[]>([]);
   const [categories, setCategories] = React.useState<TaskCategory[]>([]);
   const [categoriesLoaded, setCategoriesLoaded] = React.useState(false);

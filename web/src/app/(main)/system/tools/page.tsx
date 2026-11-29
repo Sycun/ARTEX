@@ -16,6 +16,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { useQueryState } from "@/hooks/use-query-state";
 import { useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import type { Agent, Tool } from "@/lib/types";
@@ -356,6 +357,7 @@ function ToolGridCard({ tool, onClick }: { tool: Tool; onClick: () => void }) {
 
 export default function ToolsPage() {
   const { ui } = useUITranslation();
+  const [tab, setTab] = useQueryState("tab", "system", ["system", "custom"]);
 
   const [tools, setTools] = React.useState<Tool[]>([]);
   const [agents, setAgents] = React.useState<Agent[]>([]);
@@ -421,7 +423,7 @@ export default function ToolsPage() {
         </div>
       </div>
 
-      <Tabs defaultValue="system">
+      <Tabs value={tab} onValueChange={setTab}>
         <TabsList>
           <TabsTrigger value="system">{ui("screen.6ea702ad9c2b49")}</TabsTrigger>
           <TabsTrigger value="custom">{ui("screen.1e976a626f6f83")}</TabsTrigger>

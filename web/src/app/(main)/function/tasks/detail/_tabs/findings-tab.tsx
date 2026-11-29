@@ -147,7 +147,7 @@ function Row({
         </span>
         {f.finding_id && (
           <Link
-            href={`/function/findings/detail?id=${f.finding_id}&context_task=${contextTaskId}`}
+            href={`/function/findings/detail?id=${f.finding_id}&context_task=${contextTaskId}&from_task=${contextTaskId}`}
             className="text-muted-foreground hover:text-primary inline-flex shrink-0 items-center gap-0.5 text-xs"
             title={ui("screen.047605fb3fa9cf")}
           >
@@ -162,9 +162,7 @@ function Row({
           <pre className="overflow-auto rounded-md border bg-background p-3 font-mono text-xs whitespace-pre-wrap">
             {f.evidence || "没有可展示的证据正文。"}
           </pre>
-          {canCompose && f.finding_id && (
-            <FindingReport findingID={f.finding_id} title={findingLabel(f, ui)} />
-          )}
+          {canCompose && f.finding_id && <FindingReport findingID={f.finding_id} title={findingLabel(f, ui)} />}
         </div>
       )}
     </div>
@@ -418,7 +416,13 @@ export function FindingsTab({ taskId }: { taskId: string }) {
             ) : (
               <>
                 {items.map((f) => (
-                  <Row key={f.id} f={f} contextTaskId={taskId} onStatus={onStatus} canCompose={bench?.can_edit === true} />
+                  <Row
+                    key={f.id}
+                    f={f}
+                    contextTaskId={taskId}
+                    onStatus={onStatus}
+                    canCompose={bench?.can_edit === true}
+                  />
                 ))}
                 {items.length === 0 && (
                   <p className="px-4 py-8 text-center text-sm text-muted-foreground">

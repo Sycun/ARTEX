@@ -27,6 +27,7 @@ import { localizedError } from "@/i18n/errors";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
+import { reportsBashExit127 } from "@/lib/bash-exit-status";
 import { formatToolDetail, type ToolDetailPart, toolInputText } from "@/lib/execution-display";
 import type { Activity, InterceptPending } from "@/lib/types";
 
@@ -408,6 +409,9 @@ function ToolBlock({
   }, [open, detailKey, use, result, getDetail]);
 
   const detail = parts ? formatToolDetail(parts, toolName, !!result?.is_error, translate) : null;
+  const outputPart = parts?.find((p) => p.kind === "output" && !p.failed);
+  const bashExit127 =
+    toolName === "Bash" && result?.is_error === true && outputPart !== undefined && reportsBashExit127(outputPart.text);
 
   const scrolledRef = React.useRef(false);
   React.useEffect(() => {
@@ -466,6 +470,11 @@ function ToolBlock({
         {cmd && <span className="min-w-0 flex-1 truncate font-mono text-muted-foreground">{cmd}</span>}
         <span className={"ml-auto shrink-0 font-medium " + statusTone}>{statusText}</span>
       </button>
+      {open && bashExit127 && (
+        <p className="ml-7 mb-1 text-muted-foreground" role="status">
+          {translate("chatUI.bashExit127")}
+        </p>
+      )}
       {open && (
         <pre className="ml-7 mb-1 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 p-2 font-mono text-[11px] leading-relaxed">
           {detail ?? translate("chatUI.loading")}

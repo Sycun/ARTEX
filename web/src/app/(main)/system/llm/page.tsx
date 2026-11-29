@@ -26,8 +26,14 @@ import { Separator } from "@/components/ui/separator";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useQueryState } from "@/hooks/use-query-state";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
+import {
+  OPENAI_COMPATIBLE_BASE_PLACEHOLDER,
+  OPENAI_COMPATIBLE_PRESET,
+  openAICompatiblePresetSelected,
+} from "@/lib/openai-compatible";
 import type { LLMPoolMember, LLMPoolStatus, LLMProfile, LLMRetryOverride } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -328,6 +334,7 @@ function ProfileSheet({
   const isNew = !profile;
   const [name, setName] = React.useState("");
   const [format, setFormat] = React.useState<LLMProfile["format"]>("anthropic");
+  const [compatPreset, setCompatPreset] = React.useState(false);
   const [model, setModel] = React.useState("");
   const [baseUrl, setBaseUrl] = React.useState("");
   const [proxy, setProxy] = React.useState("");
@@ -362,6 +369,7 @@ function ProfileSheet({
     if (!open) return;
     setName(profile?.name ?? "");
     setFormat(profile?.format ?? "anthropic");
+    setCompatPreset(openAICompatiblePresetSelected(profile?.format, profile?.base_url));
     setModel(profile?.model ?? (profile?.format === "jev" ? "jev-latest" : ""));
     setBaseUrl(profile?.base_url ?? "");
     setProxy(profile?.proxy ?? "");
@@ -522,9 +530,11 @@ function ProfileSheet({
             <div className="grid gap-2">
               <Label>{ui("screen.0e8b1c78c5f335")}</Label>
               <Select
-                value={format}
+                value={compatPreset ? OPENAI_COMPATIBLE_PRESET : format}
                 onValueChange={(v) => {
-                  const next = v as LLMProfile["format"];
+                  const preset = v === OPENAI_COMPATIBLE_PRESET;
+                  setCompatPreset(preset);
+                  const next = preset ? "openai" : (v as LLMProfile["format"]);
                   setFormat(next);
                   if (next === "jev" && !model.trim()) setModel("jev-latest");
                 }}
@@ -536,6 +546,7 @@ function ProfileSheet({
                   <SelectItem value="anthropic">Anthropic</SelectItem>
                   <SelectItem value="openai">OpenAI (Chat Completions)</SelectItem>
                   <SelectItem value="openai-responses">OpenAI (Responses API)</SelectItem>
+                  <SelectItem value={OPENAI_COMPATIBLE_PRESET}>{ui("llm.format.openaiCompatible")}</SelectItem>
                   <SelectItem value="gemini">Google Gemini</SelectItem>
                   <SelectItem value="jev">{ui("screen.1959e996efa50a")}</SelectItem>
                   <SelectItem value="ollama">{ui("llm.format.ollama")}</SelectItem>
@@ -604,11 +615,16 @@ function ProfileSheet({
               id="p-base-url"
               className="font-mono"
               placeholder={
-                format === "gemini" ? "https://generativelanguage.googleapis.com/v1beta" : "https://api.openai.com/v1"
+                compatPreset
+                  ? OPENAI_COMPATIBLE_BASE_PLACEHOLDER
+                  : format === "gemini"
+                    ? "https://generativelanguage.googleapis.com/v1beta"
+                    : "https://api.openai.com/v1"
               }
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
             />
+            {compatPreset && <p className="text-muted-foreground text-xs">{ui("llm.openaiCompatibleHint")}</p>}
           </div>
 
           <div className="grid gap-2">
@@ -654,7 +670,13 @@ function ProfileSheet({
           {format === "bedrock-gateway" ? (
             <div className="grid gap-2">
               <Label htmlFor="p-headers">{ui("llm.customHeaders")}</Label>
-              <Textarea id="p-headers" className="font-mono" rows={4} value={customHeaders} onChange={(e) => setCustomHeaders(e.target.value)} />
+              <Textarea
+                id="p-headers"
+                className="font-mono"
+                rows={4}
+                value={customHeaders}
+                onChange={(e) => setCustomHeaders(e.target.value)}
+              />
               <p className="text-muted-foreground text-xs">{ui("llm.customHeadersHint")}</p>
             </div>
           ) : null}
@@ -672,7 +694,14 @@ function ProfileSheet({
               ).map(([id, label, value, setValue]) => (
                 <div key={id} className="grid gap-1">
                   <Label htmlFor={id}>{ui(label)}</Label>
-                  <Input id={id} type="number" min={0} step="0.000001" value={value} onChange={(e) => setValue(e.target.value)} />
+                  <Input
+                    id={id}
+                    type="number"
+                    min={0}
+                    step="0.000001"
+                    value={value}
+                    onChange={(e) => setValue(e.target.value)}
+                  />
                 </div>
               ))}
             </div>
@@ -839,6 +868,7 @@ function ProfileSheet({
 
 export default function LLMPage() {
   const { ui } = useUITranslation();
+  const [tab, setTab] = useQueryState("tab", "profiles", ["profiles", "retry"]);
 
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [pool, setPool] = React.useState<LLMPoolStatus | null>(null);
@@ -928,7 +958,7 @@ export default function LLMPage() {
         </div>
       </div>
 
-      <Tabs defaultValue="profiles" className="flex-1">
+      <Tabs value={tab} onValueChange={setTab} className="flex-1">
         <TabsList>
           <TabsTrigger value="profiles">{ui("screen.8cbcf741e727db")}</TabsTrigger>
           <TabsTrigger value="retry">{ui("screen.939dba970cbff9")}</TabsTrigger>

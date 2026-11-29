@@ -40,8 +40,10 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useQueryState } from "@/hooks/use-query-state";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
+import { updateQuery } from "@/lib/navigation";
 import type { LLMProfile, Task } from "@/lib/types";
 import { MAX_TASK_WORKER_COUNT, parseWorkerCountInput } from "@/lib/types";
 
@@ -309,14 +311,13 @@ function TaskDetailInner() {
   const [task, setTask] = React.useState<Task | null>(null);
   const [paused, setPaused] = React.useState(false);
   const [loaded, setLoaded] = React.useState(false);
-  const requestedTab = searchParams.get("tab") ?? "sessions";
-  const normalizedRequestedTab = requestedTab === "http-history" ? "traffic" : requestedTab;
-  const [tab, setTab] = React.useState(
-    TABS(ui).some((item) => item.value === normalizedRequestedTab) ? normalizedRequestedTab : "sessions",
-  );
+  const allowedTabs = React.useMemo(() => TABS(ui).map((item) => item.value), [ui]);
+  const [tab] = useQueryState("tab", "sessions", allowedTabs);
   React.useEffect(() => {
-    if (TABS(liveUI).some((item) => item.value === normalizedRequestedTab)) setTab(normalizedRequestedTab);
-  }, [normalizedRequestedTab, liveUI]);
+    if (new URLSearchParams(window.location.search).get("tab") === "http-history") {
+      updateQuery({ tab: "traffic" }, "replace");
+    }
+  }, []);
   const [interceptPendingCount, setInterceptPendingCount] = React.useState(0);
   const [pendingAgentNames, setPendingAgentNames] = React.useState<string[]>([]);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
@@ -477,11 +478,9 @@ function TaskDetailInner() {
     <Tabs
       value={tab}
       onValueChange={(value) => {
-        setTab(value);
-        const params = new URLSearchParams(searchParams.toString());
-        params.set("tab", value);
-        params.delete("session");
-        router.replace(`/function/tasks/detail?${params.toString()}`, { scroll: false });
+        if (allowedTabs.includes(value) && value !== tab) {
+          updateQuery({ tab: value, session: null });
+        }
       }}
       className="flex flex-1 flex-col gap-0"
     >
@@ -509,34 +508,35 @@ function TaskDetailInner() {
             value={terminal ? task.status : engineMode}
             dot
           />
-          {!(bench?.active && !bench.can_edit) && (canArchive ? (
-            <AlertDialog>
-              <AlertDialogTrigger asChild>{archiveTrigger}</AlertDialogTrigger>
-              <AlertDialogContent>
-                <AlertDialogHeader>
-                  <AlertDialogTitle>
-                    {ui("screen.298f599bebbbb5")}
-                    {task.id}
-                    {ui("punctuation.d6a4e79b56")}
-                  </AlertDialogTitle>
-                  <AlertDialogDescription>{ui("screen.edf90f6ca73fe6")}</AlertDialogDescription>
-                </AlertDialogHeader>
-                <AlertDialogFooter>
-                  <AlertDialogCancel>{ui("screen.2cd0f3be8738a8")}</AlertDialogCancel>
-                  <AlertDialogAction onClick={() => void archiveTask()}>
-                    {ui("screen.7850c90df42f60")}
-                  </AlertDialogAction>
-                </AlertDialogFooter>
-              </AlertDialogContent>
-            </AlertDialog>
-          ) : (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span className="inline-flex">{archiveTrigger}</span>
-              </TooltipTrigger>
-              <TooltipContent>{archiveDisabledReason}</TooltipContent>
-            </Tooltip>
-          ))}
+          {!(bench?.active && !bench.can_edit) &&
+            (canArchive ? (
+              <AlertDialog>
+                <AlertDialogTrigger asChild>{archiveTrigger}</AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>
+                      {ui("screen.298f599bebbbb5")}
+                      {task.id}
+                      {ui("punctuation.d6a4e79b56")}
+                    </AlertDialogTitle>
+                    <AlertDialogDescription>{ui("screen.edf90f6ca73fe6")}</AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>{ui("screen.2cd0f3be8738a8")}</AlertDialogCancel>
+                    <AlertDialogAction onClick={() => void archiveTask()}>
+                      {ui("screen.7850c90df42f60")}
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex">{archiveTrigger}</span>
+                </TooltipTrigger>
+                <TooltipContent>{archiveDisabledReason}</TooltipContent>
+              </Tooltip>
+            ))}
           {!(bench?.active && !bench.can_run) && (
             <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal}>
               {controlIcon}

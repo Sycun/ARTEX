@@ -27,6 +27,7 @@ import { Switch } from "@/components/ui/switch";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { useQueryState } from "@/hooks/use-query-state";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import type {
@@ -585,6 +586,7 @@ function JudgeCard() {
 
 export default function InterceptPage() {
   const { ui, liveUI } = useUITranslation();
+  const [tab, setTab] = useQueryState("tab", "rules", ["rules", "judge"]);
 
   const [rules, setRules] = React.useState<InterceptRule[]>([]);
   const [loading, setLoading] = React.useState(true);
@@ -817,7 +819,7 @@ export default function InterceptPage() {
         </Button>
       </div>
 
-      <Tabs defaultValue="rules" className="flex-1">
+      <Tabs value={tab} onValueChange={setTab} className="flex-1">
         <TabsList>
           <TabsTrigger value="rules">{ui("screen.a1817178b44e04")}</TabsTrigger>
           <TabsTrigger value="judge">{ui("screen.8cbcf741e727db")}</TabsTrigger>
