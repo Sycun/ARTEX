@@ -5,17 +5,28 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
 	"net/url"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
 
 const s3RequestTimeout = 30 * time.Second
+
+// multipartThreshold is the size above which Put switches to S3 multipart
+// upload so one 30s request timeout cannot cover a cold archive or evidence pack.
+const multipartThreshold int64 = 16 << 20
+
+// multipartPartSize is the part size for that upload. Tests may lower the
+// threshold on the store; the part size stays large enough for the mock.
+const multipartPartSize int64 = 8 << 20
 
 type S3Config struct {
 	Endpoint  string
@@ -27,9 +38,11 @@ type S3Config struct {
 
 // S3Store uses path-style requests for S3 and S3-compatible endpoints.
 type S3Store struct {
-	endpoint url.URL
-	config   S3Config
-	client   http.Client
+	endpoint           url.URL
+	config             S3Config
+	client             http.Client
+	multipartThreshold int64
+	multipartPartSize  int64
 }
 
 func NewS3Store(cfg S3Config) (*S3Store, error) {
@@ -60,6 +73,9 @@ func NewS3Store(cfg S3Config) (*S3Store, error) {
 }
 
 func (s *S3Store) Put(ctx context.Context, key string, data []byte) error {
+	if int64(len(data)) > s.partThreshold() {
+		return s.putMultipart(ctx, key, bytes.NewReader(data), int64(len(data)))
+	}
 	ctx, cancel := context.WithTimeout(ctx, s3RequestTimeout)
 	defer cancel()
 	return s.put(ctx, key, bytes.NewReader(data), int64(len(data)), fmt.Sprintf("%x", sha256.Sum256(data)))
@@ -78,16 +94,151 @@ func (s *S3Store) PutReader(ctx context.Context, key string, data io.ReadSeeker)
 	if _, err := data.Seek(offset, io.SeekStart); err != nil {
 		return err
 	}
+	if size > s.partThreshold() {
+		return s.putMultipart(ctx, key, io.LimitReader(data, size), size)
+	}
+	ctx, cancel := context.WithTimeout(ctx, s3RequestTimeout)
+	defer cancel()
+	if _, err := data.Seek(offset, io.SeekStart); err != nil {
+		return err
+	}
 	// Keep ownership of the seekable source with the caller.
 	return s.put(ctx, key, io.LimitReader(data, size), size, fmt.Sprintf("%x", hash.Sum(nil)))
 }
 
+func (s *S3Store) partThreshold() int64 {
+	if s.multipartThreshold > 0 {
+		return s.multipartThreshold
+	}
+	return multipartThreshold
+}
+
+func (s *S3Store) partSize() int64 {
+	if s.multipartPartSize > 0 {
+		return s.multipartPartSize
+	}
+	return multipartPartSize
+}
+
 func (s *S3Store) put(ctx context.Context, key string, data io.Reader, size int64, payloadHash string) error {
-	resp, err := s.request(ctx, http.MethodPut, key, data, size, payloadHash)
+	resp, err := s.request(ctx, http.MethodPut, key, nil, data, size, payloadHash)
 	if err != nil {
 		return err
 	}
 	return resp.Body.Close()
+}
+
+type s3UploadedPart struct {
+	Number int
+	ETag   string
+}
+
+func (s *S3Store) putMultipart(ctx context.Context, key string, data io.Reader, size int64) error {
+	uploadID, err := s.createMultipart(ctx, key)
+	if err != nil {
+		return err
+	}
+	abort := func() {
+		abortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s3RequestTimeout)
+		defer cancel()
+		_ = s.abortMultipart(abortCtx, key, uploadID)
+	}
+	var parts []s3UploadedPart
+	var sent int64
+	for number := 1; sent < size; number++ {
+		if err := ctx.Err(); err != nil {
+			abort()
+			return err
+		}
+		n := s.partSize()
+		if remain := size - sent; remain < n {
+			n = remain
+		}
+		chunk := make([]byte, n)
+		if _, err := io.ReadFull(data, chunk); err != nil {
+			abort()
+			return err
+		}
+		etag, err := s.uploadPart(ctx, key, uploadID, number, chunk)
+		if err != nil {
+			abort()
+			return err
+		}
+		parts = append(parts, s3UploadedPart{Number: number, ETag: etag})
+		sent += n
+	}
+	if err := s.completeMultipart(ctx, key, uploadID, parts); err != nil {
+		abort()
+		return err
+	}
+	return nil
+}
+
+func (s *S3Store) createMultipart(ctx context.Context, key string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, s3RequestTimeout)
+	defer cancel()
+	resp, err := s.request(ctx, http.MethodPost, key, url.Values{"uploads": {""}}, nil, 0, emptySHA256)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		UploadID string `xml:"UploadId"`
+	}
+	if err := xml.NewDecoder(resp.Body).Decode(&out); err != nil || out.UploadID == "" {
+		return "", fmt.Errorf("S3 CreateMultipartUpload %q: missing upload id", key)
+	}
+	return out.UploadID, nil
+}
+
+func (s *S3Store) uploadPart(ctx context.Context, key, uploadID string, number int, chunk []byte) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, s3RequestTimeout)
+	defer cancel()
+	hash := fmt.Sprintf("%x", sha256.Sum256(chunk))
+	resp, err := s.request(ctx, http.MethodPut, key, url.Values{
+		"partNumber": {strconv.Itoa(number)},
+		"uploadId":   {uploadID},
+	}, bytes.NewReader(chunk), int64(len(chunk)), hash)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	etag := resp.Header.Get("ETag")
+	if etag == "" {
+		etag = `"` + hash + `"`
+	}
+	return etag, nil
+}
+
+func (s *S3Store) completeMultipart(ctx context.Context, key, uploadID string, parts []s3UploadedPart) error {
+	ctx, cancel := context.WithTimeout(ctx, s3RequestTimeout)
+	defer cancel()
+	var body bytes.Buffer
+	body.WriteString("<CompleteMultipartUpload>")
+	for _, part := range parts {
+		fmt.Fprintf(&body, "<Part><PartNumber>%d</PartNumber><ETag>%s</ETag></Part>", part.Number, xmlEscape(part.ETag))
+	}
+	body.WriteString("</CompleteMultipartUpload>")
+	raw := body.Bytes()
+	resp, err := s.request(ctx, http.MethodPost, key, url.Values{"uploadId": {uploadID}}, bytes.NewReader(raw), int64(len(raw)), fmt.Sprintf("%x", sha256.Sum256(raw)))
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
+}
+
+func (s *S3Store) abortMultipart(ctx context.Context, key, uploadID string) error {
+	resp, err := s.request(ctx, http.MethodDelete, key, url.Values{"uploadId": {uploadID}}, nil, 0, emptySHA256)
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
+}
+
+func xmlEscape(s string) string {
+	var b bytes.Buffer
+	_ = xml.EscapeText(&b, []byte(s))
+	return b.String()
 }
 
 func (s *S3Store) Get(ctx context.Context, key string) ([]byte, error) {
@@ -105,7 +256,7 @@ func (s *S3Store) Get(ctx context.Context, key string) ([]byte, error) {
 }
 
 func (s *S3Store) Open(ctx context.Context, key string) (io.ReadCloser, error) {
-	resp, err := s.request(ctx, http.MethodGet, key, nil, 0, emptySHA256)
+	resp, err := s.request(ctx, http.MethodGet, key, nil, nil, 0, emptySHA256)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +266,7 @@ func (s *S3Store) Open(ctx context.Context, key string) (io.ReadCloser, error) {
 func (s *S3Store) Delete(ctx context.Context, key string) error {
 	ctx, cancel := context.WithTimeout(ctx, s3RequestTimeout)
 	defer cancel()
-	resp, err := s.request(ctx, http.MethodDelete, key, nil, 0, emptySHA256)
+	resp, err := s.request(ctx, http.MethodDelete, key, nil, nil, 0, emptySHA256)
 	if err != nil {
 		return err
 	}
@@ -125,7 +276,7 @@ func (s *S3Store) Delete(ctx context.Context, key string) error {
 func (s *S3Store) Stat(ctx context.Context, key string) (BlobInfo, error) {
 	ctx, cancel := context.WithTimeout(ctx, s3RequestTimeout)
 	defer cancel()
-	resp, err := s.request(ctx, http.MethodHead, key, nil, 0, emptySHA256)
+	resp, err := s.request(ctx, http.MethodHead, key, nil, nil, 0, emptySHA256)
 	if err != nil {
 		return BlobInfo{}, err
 	}
@@ -144,7 +295,7 @@ func (s *S3Store) Stat(ctx context.Context, key string) (BlobInfo, error) {
 
 const emptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
-func (s *S3Store) request(ctx context.Context, method, key string, data io.Reader, size int64, payloadHash string) (*http.Response, error) {
+func (s *S3Store) request(ctx context.Context, method, key string, query url.Values, data io.Reader, size int64, payloadHash string) (*http.Response, error) {
 	if err := validateKey(key); err != nil {
 		return nil, err
 	}
@@ -155,6 +306,7 @@ func (s *S3Store) request(ctx context.Context, method, key string, data io.Reade
 		parts[i] = strings.ReplaceAll(url.QueryEscape(part), "+", "%20")
 	}
 	target.RawPath = strings.Join(parts, "/")
+	target.RawQuery = canonicalQuery(query)
 	if size == 0 {
 		data = nil
 	}
@@ -188,7 +340,7 @@ func (s *S3Store) sign(req *http.Request, payloadHash string, now time.Time) {
 	req.Header.Set("X-Amz-Content-Sha256", payloadHash)
 	const signedHeaders = "host;x-amz-content-sha256;x-amz-date"
 	canonical := strings.Join([]string{
-		req.Method, req.URL.EscapedPath(), "",
+		req.Method, req.URL.EscapedPath(), req.URL.RawQuery,
 		"host:" + req.Host,
 		"x-amz-content-sha256:" + payloadHash,
 		"x-amz-date:" + stamp, "",
@@ -203,6 +355,30 @@ func (s *S3Store) sign(req *http.Request, payloadHash string, now time.Time) {
 	req.Header.Set("Authorization", fmt.Sprintf(
 		"AWS4-HMAC-SHA256 Credential=%s/%s,SignedHeaders=%s,Signature=%x",
 		s.config.AccessKey, scope, signedHeaders, s3HMAC(key, toSign)))
+}
+
+func canonicalQuery(query url.Values) string {
+	if len(query) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(query))
+	for key := range query {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var parts []string
+	for _, key := range keys {
+		values := append([]string(nil), query[key]...)
+		sort.Strings(values)
+		for _, value := range values {
+			parts = append(parts, awsQueryEscape(key)+"="+awsQueryEscape(value))
+		}
+	}
+	return strings.Join(parts, "&")
+}
+
+func awsQueryEscape(s string) string {
+	return strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
 }
 
 func s3HMAC(key []byte, value string) []byte {

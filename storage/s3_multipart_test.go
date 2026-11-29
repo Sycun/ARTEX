@@ -1,0 +1,132 @@
+package storage
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func TestS3PutUsesSingleRequestBelowThreshold(t *testing.T) {
+	var mu sync.Mutex
+	var methods []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		methods = append(methods, r.Method+" "+r.URL.RawQuery)
+		mu.Unlock()
+		if r.Header.Get("Authorization") == "" {
+			t.Error("missing SigV4 authorization")
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	store := testS3(t, srv.URL)
+	store.multipartThreshold = 32
+	if err := store.Put(context.Background(), "small.bin", bytes.Repeat([]byte("a"), 16)); err != nil {
+		t.Fatal(err)
+	}
+	if len(methods) != 1 || !strings.HasPrefix(methods[0], "PUT") || strings.Contains(methods[0], "uploads") {
+		t.Fatalf("requests = %v, want one PUT", methods)
+	}
+}
+
+func TestS3PutMultipartAndAbort(t *testing.T) {
+	var mu sync.Mutex
+	var log []string
+	failPart := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		log = append(log, r.Method+" "+r.URL.RawQuery)
+		mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Query().Has("uploads"):
+			w.Header().Set("Content-Type", "application/xml")
+			_, _ = w.Write([]byte(`<InitiateMultipartUploadResult><UploadId>up-1</UploadId></InitiateMultipartUploadResult>`))
+		case r.Method == http.MethodPut && r.URL.Query().Get("partNumber") == "2" && failPart:
+			w.WriteHeader(http.StatusInternalServerError)
+		case r.Method == http.MethodPut:
+			w.Header().Set("ETag", `"part-etag"`)
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodDelete && r.URL.Query().Get("uploadId") == "up-1":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Query().Get("uploadId") == "up-1":
+			w.WriteHeader(http.StatusOK)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+	store := testS3(t, srv.URL)
+	store.multipartThreshold = 8
+	store.multipartPartSize = 8
+	err := store.Put(context.Background(), "big.bin", bytes.Repeat([]byte("b"), 20))
+	if err == nil {
+		t.Fatal("expected the second part to fail")
+	}
+	if !containsRequest(log, "DELETE uploadId=up-1") {
+		t.Fatalf("missing abort, requests=%v", log)
+	}
+
+	failPart = false
+	log = nil
+	if err := store.PutReader(context.Background(), "big.bin", bytes.NewReader(bytes.Repeat([]byte("c"), 20))); err != nil {
+		t.Fatal(err)
+	}
+	if !containsRequest(log, "POST uploads=") || !containsRequest(log, "PUT partNumber=1&uploadId=up-1") || !containsRequest(log, "POST uploadId=up-1") {
+		t.Fatalf("multipart sequence = %v", log)
+	}
+	if containsRequest(log, "DELETE") {
+		t.Fatalf("successful upload aborted: %v", log)
+	}
+}
+
+func TestS3MultipartAbortsWhenContextCanceled(t *testing.T) {
+	started := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Query().Has("uploads") {
+			_, _ = w.Write([]byte(`<InitiateMultipartUploadResult><UploadId>up-2</UploadId></InitiateMultipartUploadResult>`))
+			return
+		}
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+			select {
+			case <-started:
+			default:
+				close(started)
+			}
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	store := testS3(t, srv.URL)
+	store.multipartThreshold = 4
+	store.multipartPartSize = 4
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := store.Put(ctx, "canceled.bin", bytes.Repeat([]byte("d"), 12))
+	if err == nil {
+		t.Fatal("expected cancellation")
+	}
+}
+
+func testS3(t *testing.T, endpoint string) *S3Store {
+	t.Helper()
+	store, err := NewS3Store(S3Config{Endpoint: endpoint, Bucket: "bucket", Region: "us-east-1", AccessKey: "AKIA", SecretKey: "secret"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func containsRequest(log []string, part string) bool {
+	for _, item := range log {
+		if strings.Contains(item, part) {
+			return true
+		}
+	}
+	return false
+}

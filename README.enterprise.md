@@ -206,6 +206,19 @@ export ARTEX_TRAFFIC_STORE=pg
 
 ---
 
+## R3 融合特性
+
+* **Planner 双账本**：假设与利用能力记在 `exploration_nodes.payload.subtype`（`hypothesis` / `capability`），不新增表，也不改 `activity`、`ent_audit`、`llm_records` 的按月分区。
+* **按主机变更租约**：`intercept` 的 mutation lease 只存在于当前进程。`--mode=worker` 的各节点不共享这把租约，避免跨进程互相等待。
+* **任务重定目标**：`POST /api/tasks/{id}/retarget` 在企业模式下走与其它任务写接口相同的项目写权限。
+* **共享浏览器**：默认关闭，需 `-shared-browser` 或 `ARTEX_SHARED_BROWSER=true`。企业模式下按任务所属项目校验写权限；未指定任务时仅平台管理员可启动。
+* **Chat Bridge**：配置与启用仍仅平台管理员可用，并与 `notify/enterprise.go` 隔离。`share_text` 默认关闭；一次性审批行在 `chat_bridge_approvals`。
+* **只读任务审阅**：主 Agent 工具 `get_task_review` 只读分页复盘，不改任务状态。
+* **S3 Multipart**：`storage.S3Store` 在对象超过 16MiB 时改用分片上传，失败或取消会 Abort 残留分片。远端归档继续走这一套 `BlobStore`。
+* **内嵌前端缓存**：`/_next/static/*` 使用长期 immutable 缓存，HTML 壳使用 `no-cache`，并保留企业动态路由壳与全站安全响应头。可协商 gzip。
+
+---
+
 ## 六、测试验证
 
 ```bash

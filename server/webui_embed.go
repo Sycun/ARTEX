@@ -4,6 +4,7 @@ package server
 
 import (
 	"embed"
+	"io"
 	"io/fs"
 	"net/http"
 	"path"
@@ -69,11 +70,15 @@ func serveFileIfExists(w http.ResponseWriter, r *http.Request, fsys fs.FS, name 
 	if err != nil {
 		return false
 	}
+	defer f.Close()
 	st, statErr := f.Stat()
-	_ = f.Close()
 	if statErr != nil || st.IsDir() {
 		return false
 	}
-	http.ServeFileFS(w, r, fsys, name)
+	body, err := io.ReadAll(f)
+	if err != nil {
+		return false
+	}
+	writeStaticBody(w, r, name, body)
 	return true
 }
