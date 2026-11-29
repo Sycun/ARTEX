@@ -1303,6 +1303,20 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 // the database; rows recorded before bodies moved into SQLite carry a non-empty
 // path and are read from the legacy on-disk tree instead, so history stays
 // readable without being migrated.
+func (t *Traffic) Meta(id string) (ExchangeMeta, error) {
+	if t.index != nil {
+		ex, err := t.index.GetExchange(context.Background(), id)
+		if err != nil {
+			return ExchangeMeta{}, err
+		}
+		return ex.ExchangeMeta, nil
+	}
+	var m ExchangeMeta
+	err := t.db.QueryRow(`SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path FROM exchanges WHERE id=?`, id).
+		Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path)
+	return m, err
+}
+
 func (t *Traffic) Get(id string) (req, resp string, err error) {
 	if t.index != nil {
 		ex, err := t.index.GetExchange(context.Background(), id)
@@ -2374,19 +2388,13 @@ func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([
 		if err != nil {
 			return nil, err
 		}
-		q += ` AND host=?`
+		q += ` AND lower(host)=?`
 		args = append(args, hostName)
 		if port != "" {
-			// Recorded rows historically store URL.Hostname() (without the port),
-			// so constrain the original URL authority as a compatibility fallback.
-			// New and old captures therefore share the same search contract.
-			authority := net.JoinHostPort(hostName, port)
-			q += ` AND (url LIKE ? OR url LIKE ? OR url LIKE ?)`
-			args = append(args,
-				"%://"+authority+"/%",
-				"%://"+authority+"?%",
-				"%://"+authority,
-			)
+			q += ` AND (` + anchoredAuthorityCond("url", hostName, port, func(v any) string {
+				args = append(args, v)
+				return "?"
+			}) + `)`
 		}
 	}
 	if contains != "" {
@@ -2456,6 +2464,27 @@ func normalizeSearchHost(raw string) (host, port string, err error) {
 		port = strconv.Itoa(p)
 	}
 	return strings.ToLower(host), port, nil
+}
+
+// anchoredAuthorityCond matches a URL authority at the start of the recorded
+// URL. A copy of the same URL inside a query string does not match.
+func anchoredAuthorityCond(column, host, port string, ph func(any) string) string {
+	authority := net.JoinHostPort(strings.ToLower(host), port)
+	prefixes := []string{}
+	for _, scheme := range []string{"http", "https", "ws", "wss"} {
+		prefixes = append(prefixes, scheme+"://"+authority)
+	}
+	switch port {
+	case "80":
+		prefixes = append(prefixes, "http://"+strings.ToLower(host), "ws://"+strings.ToLower(host))
+	case "443":
+		prefixes = append(prefixes, "https://"+strings.ToLower(host), "wss://"+strings.ToLower(host))
+	}
+	var conds []string
+	for _, p := range prefixes {
+		conds = append(conds, "lower("+column+") = "+ph(p)+" OR lower("+column+") LIKE "+ph(p+"/%")+" OR lower("+column+") LIKE "+ph(p+"?%"))
+	}
+	return strings.Join(conds, " OR ")
 }
 
 // Tools exposes traffic lookup to work agents so they query already-captured
@@ -2542,7 +2571,12 @@ func (t *Traffic) Tools() []actool.CoreTool {
 			if rewritten {
 				head = fmt.Sprintf("=== REWRITTEN === rewrite rules %v changed this exchange in the proxy. Shown below: the request as the client sent it and the response as the target sent it, not the rewritten values.\n\n", ruleIDs)
 			}
-			return actool.Text(head + "=== REQUEST ===\n" + clip(req, 2500) + "\n\n=== RESPONSE ===\n" + clip(resp, 4000)), nil
+			respTitle := "=== RESPONSE ==="
+			if respHead, dec, ok := t.decodedResponse(a.ID); ok && !isBinaryBody("", dec) {
+				respTitle = "=== RESPONSE (body decoded from its Content-Encoding) ==="
+				resp = respHead + "\n" + string(dec)
+			}
+			return actool.Text(head + "=== REQUEST ===\n" + clip(req, 2500) + "\n\n" + respTitle + "\n" + clip(resp, 4000)), nil
 		},
 	})
 

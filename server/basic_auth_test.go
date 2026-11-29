@@ -425,9 +425,19 @@ func TestBasicAuthCORS(t *testing.T) {
 		r.Header.Set("Origin", tc.origin)
 		w := httptest.NewRecorder()
 		s := &Server{entMode: tc.enterprise}
-		s.cors(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("preflight reached handler") })).ServeHTTP(w, r)
-		if w.Code != 204 || (w.Header().Get("Access-Control-Allow-Credentials") == "true") != tc.credentials {
-			t.Fatalf("unexpected CORS for %s: %v", tc.origin, w.Header())
+		s.cors(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })).ServeHTTP(w, r)
+		allowed := originMatchesRequest(r) || loopbackOrigin(r)
+		if allowed {
+			if w.Code != 204 || (w.Header().Get("Access-Control-Allow-Credentials") == "true") != tc.credentials {
+				t.Fatalf("unexpected CORS for %s enterprise=%v: %v", tc.origin, tc.enterprise, w.Header())
+			}
+			if got := w.Header().Get("Access-Control-Allow-Origin"); got != tc.origin {
+				t.Fatalf("Allow-Origin = %q, want %q", got, tc.origin)
+			}
+			continue
+		}
+		if w.Header().Get("Access-Control-Allow-Origin") != "" || w.Header().Get("Access-Control-Allow-Credentials") == "true" {
+			t.Fatalf("foreign origin reflected: %v", w.Header())
 		}
 	}
 }

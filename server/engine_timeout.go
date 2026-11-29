@@ -355,7 +355,7 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, reason strin
 	if err != nil {
 		log.Printf("[deadline] task %s 终局规划出错: %v", t.ID, err)
 	} else if met {
-		log.Printf("[deadline] task %s 终局判定目标达成: %s", t.ID, decision)
+		log.Printf("[deadline] task %s 终局判定目标达成: %q", t.ID, decision)
 	}
 	return met
 }

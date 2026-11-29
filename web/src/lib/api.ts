@@ -4,6 +4,7 @@
 // are passed through and formatted at the call site.
 
 import { auth } from "@/lib/auth";
+import { SSEStream } from "@/lib/sse";
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle, mockTaskFileURL } from "@/lib/mock/handler";
@@ -315,36 +316,22 @@ function mockReport(_task?: string): string {
 
 export function sseUrl(path: string): string {
   if (auth.hasEnterpriseSession()) return path;
-  // Standalone dev can still stream directly from the Go backend.
+  // Standalone dev streams directly from the Go backend. The session token stays
+  // in the Authorization header and is never written into the URL.
   const base =
     process.env.NEXT_PUBLIC_SSE_BASE ??
     (process.env.NODE_ENV !== "production" && typeof window !== "undefined"
       ? `${window.location.protocol}//${window.location.hostname}:8787`
       : "");
-  const token = getToken();
-  const sep = path.includes("?") ? "&" : "?";
-  return base && token ? `${base}${path}${sep}token=${encodeURIComponent(token)}` : `${base}${path}`;
+  return base ? `${base}${path}` : path;
 }
 
-export function openSSE(path: string): EventSource {
-  const url = sseUrl(path);
-  const target = new URL(url, window.location.href);
-  // Same-origin streams already send cookies. Only opt into cross-port cookies
-  // for the local Next/Go dev pair; keep custom remote SSE endpoints unchanged.
-  const local = ["localhost", "127.0.0.1", "[::1]"].includes(target.hostname);
-  const source = new EventSource(url, { withCredentials: local && target.hostname === window.location.hostname });
-  source.addEventListener("error", () => {
-    // EventSource hides the response status. Probe a same-origin auth endpoint
-    // to distinguish an expired gate from an ordinary stream/network failure.
-    if (basicAuthProbe !== null || basicAuthReloading) return;
-    basicAuthProbe = apiFetch("/api/auth/status", { cache: "no-store" })
-      .then(() => undefined)
-      .catch(() => undefined)
-      .finally(() => {
-        basicAuthProbe = null;
-      });
+export function openSSE(path: string): SSEStream {
+  return new SSEStream(sseUrl(path), () => auth.getToken(), () => {
+    if (auth.hasEnterpriseSession()) auth.clearStoredToken();
+    else auth.clearToken();
+    window.location.href = "/login";
   });
-  return source;
 }
 
 const get = <T>(p: string) => http<T>(p);
@@ -430,7 +417,11 @@ function schedulePayload(input: ScheduleInput) {
 export const api = {
   // 健康检查受可选 Basic Auth 保护且不返回应用名称或版本；版本号仅向已登录管理员提供。
   health: () => get<{ ok: boolean }>("/health"),
-  version: () => http<{ version: string }>("/version", { cache: "no-store" }),
+  version: () =>
+    http<{
+      version: string;
+      build?: { version: string; commit?: string; go_version?: string; build_time?: string; modified?: boolean };
+    }>("/version", { cache: "no-store" }),
   systemMetrics: () => get<SystemMetrics>("/system/metrics"),
 
   // ---- 一键备份 / 恢复 ----

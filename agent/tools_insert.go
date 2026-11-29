@@ -118,6 +118,24 @@ type assetInputItem struct {
 	Params []map[string]any `json:"params"`
 }
 
+// triggerEnrichment starts DNS resolution for a domain and an HTTP probe for
+// a service URL. A nil engine, or an asset that was not persisted, is a no-op.
+func (t *ToolSet) triggerEnrichment(typ string, id int64, item assetInputItem) {
+	if t.enrich == nil || id <= 0 {
+		return
+	}
+	switch typ {
+	case "root_domain", "subdomain":
+		if host := strings.TrimSpace(item.Domain); host != "" {
+			t.enrich.ResolveDomain(id, host)
+		}
+	case "service":
+		if raw := strings.TrimSpace(item.URL); raw != "" {
+			t.enrich.ProbeSite(id, raw)
+		}
+	}
+}
+
 // insertAssets is the unified insert_assets agent tool.
 func (t *ToolSet) insertAssets() actool.CoreTool {
 	return writeTool(
@@ -349,6 +367,7 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 				results = append(results, result{Index: i, ID: id, Type: typ})
 				t.writes.Assets++
 				t.anchorOwner(id)
+				t.triggerEnrichment(typ, id, item)
 				if taskID > 0 {
 					var sourceNodeID *int64
 					if t.ownerNode > 0 {

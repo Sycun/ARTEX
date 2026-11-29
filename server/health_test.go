@@ -142,8 +142,12 @@ func TestVersionRequiresAuthentication(t *testing.T) {
 				}
 				return
 			}
-			if len(body) != 1 || body["version"] != BuildVersion {
+			if body["version"] != BuildVersion {
 				t.Fatalf("unexpected authenticated version: %s", w.Body.String())
+			}
+			build, _ := body["build"].(map[string]any)
+			if build["version"] != BuildVersion {
+				t.Fatalf("missing build identity: %s", w.Body.String())
 			}
 			if w.Header().Get("Cache-Control") != "no-store" {
 				t.Fatal("version response must not be cached")

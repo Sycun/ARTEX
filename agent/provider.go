@@ -10,6 +10,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"iter"
@@ -622,6 +623,19 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 	}, "ping")
 	lat := time.Since(start)
 	if err != nil {
+		if c.Format == FormatBedrockGateway {
+			var gwErr *bedrockGatewayError
+			if errors.As(err, &gwErr) {
+				return lat, "", gwErr
+			}
+			// Dial errors embed the gateway URL. Status errors from the adapter
+			// already omit the body and must keep their HTTP code.
+			msg := err.Error()
+			if strings.Contains(msg, "://") || strings.Contains(msg, "dial ") {
+				return lat, "", fmt.Errorf("Bedrock gateway connection failed")
+			}
+			return lat, "", err
+		}
 		return lat, "", err
 	}
 	if probe.sawToolCall || isToolCallStopReason(probe.stopReason) {
@@ -632,14 +646,33 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 	// 测试却报成功——正是本项要消除的落差。没有可见正文一律判失败。
 	reply = strings.TrimSpace(reply)
 	if reply == "" {
-		return lat, "", fmt.Errorf("模型无回复内容（请求已通，但未返回任何文本）")
+		return lat, "", emptyReplyError(probe)
 	}
 	return lat, reply, nil
+}
+
+func emptyReplyError(p *connTestProvider) error {
+	reason := strings.TrimSpace(p.stopReason)
+	if p.sawThinking {
+		switch reason {
+		case "max_tokens", "length":
+			return fmt.Errorf("模型只返回了思考 reasoning、没有可见正文（finish_reason=%q）；输出预算在写出回复前已用尽", reason)
+		case "":
+			return fmt.Errorf("模型只返回了思考 reasoning、没有可见正文")
+		default:
+			return fmt.Errorf("模型只返回了思考 reasoning、没有可见正文（finish_reason=%q）", reason)
+		}
+	}
+	if reason != "" {
+		return fmt.Errorf("模型无回复内容（finish_reason=%q）", reason)
+	}
+	return fmt.Errorf("模型无回复内容（请求已通，但未返回任何文本）")
 }
 
 type connTestProvider struct {
 	inner       llm.Provider
 	sawToolCall bool
+	sawThinking bool
 	stopReason  string
 }
 
@@ -649,6 +682,9 @@ func (p *connTestProvider) Stream(ctx context.Context, req llm.CompletionRequest
 			if err == nil {
 				if ev.Type == llm.SEToolUseStart {
 					p.sawToolCall = true
+				}
+				if ev.Type == llm.SEThinkingDelta && ev.Text != "" {
+					p.sawThinking = true
 				}
 				if ev.StopReason != "" {
 					p.stopReason = ev.StopReason
@@ -666,6 +702,12 @@ func (p *connTestProvider) Complete(ctx context.Context, req llm.CompletionReque
 	if err == nil {
 		if len(msg.ToolUses()) > 0 {
 			p.sawToolCall = true
+		}
+		for _, b := range msg.Content {
+			if b.Type == llm.BlockThinking && b.Thinking != "" {
+				p.sawThinking = true
+				break
+			}
 		}
 		if stopReason != "" {
 			p.stopReason = stopReason

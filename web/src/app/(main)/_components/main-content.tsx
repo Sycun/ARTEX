@@ -53,7 +53,11 @@ function MainContentInner({ children }: { children: ReactNode }) {
   useEffect(() => {
     api
       .version()
-      .then((h) => setVersion((h.version ?? "").replace(/^v(?=\d)/, "")))
+      .then((h) => {
+        const v = (h.version ?? "").replace(/^v(?=\d)/, "");
+        const commit = h.build?.commit ?? "";
+        setVersion(v === "dev" && commit ? `${v} (${commit.slice(0, 7)})` : v);
+      })
       .catch(() => setVersion(""));
   }, []);
 

@@ -170,12 +170,15 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		opts.Hooks = c.guard.Hooks()
 	}
 	opts.Hooks = SpillHooks(opts.Hooks, opts.ToolOutputDir)
+	// The provider context carries the conversation id even when the transcript
+	// store is off, so a stable session header does not depend on persistence.
+	opts.SessionID = sessionID
 	if c.tx != nil { // persist raw human↔AI conversation; one accumulating file per thread
 		opts.Transcript = c.tx
-		opts.SessionID = sessionID
 	}
 	// 实验功能:开启后由 noa 接管上下文压缩(归档集中在 <workDir>/noa/<SessionID> 下,持久)。
 	enableNoa(&opts, c.noaEnabledFn, c.workDir, "chat-"+sessionID, noaWarn("chat-"+sessionID))
+	ctx = transcript.WithSessionID(ctx, sessionID)
 	ctx = attachSideCapture(ctx, &opts)
 	s := newAgentSession(opts)
 	defer s.Close()

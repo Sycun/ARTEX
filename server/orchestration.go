@@ -193,10 +193,10 @@ func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, pick fu
 	if s.m.Assets() != nil {
 		tsx.SetAssetStore(s.m.Assets(), s.m.Assets().Companies())
 	}
-	tsx.SetNotify(t.Notify)                  // 通用唤醒（无专用回调的写操作走它；读工具为 no-op）
+	tsx.SetNotify(t.Notify)                       // 通用唤醒（无专用回调的写操作走它；读工具为 no-op）
 	tsx.SetResumeTask(func() { s.reviveTask(t) }) // set_task_goals / add_task_intent → 把已完成/暂停的任务拉回 running
-	tsx.SetNotifyGoal(t.NotifyGoal)          // set_task_goals → 记一条「人新增了 N 个目标：…」触发并唤醒 planner
-	tsx.SetNotifyHint(t.NotifyHint)          // add_hint → 记一条「人新增了 N 条战略提示：…」触发并唤醒 planner
+	tsx.SetNotifyGoal(t.NotifyGoal)               // set_task_goals → 记一条「人新增了 N 个目标：…」触发并唤醒 planner
+	tsx.SetNotifyHint(t.NotifyHint)               // add_hint → 记一条「人新增了 N 条战略提示：…」触发并唤醒 planner
 	return pick(tsx).Call(ctx, inner, nil)
 }
 
@@ -684,6 +684,8 @@ func (s *Server) seedOrchestrationTools() {
 	s.reseedWorkerPrompt()            // worker 提示词:加否定结论证据门槛(一次性)
 	s.seedReporterAgent()             // 预置「报告撰写」agent + 工具绑定 + finding 触发器(一次性)
 	s.upgradeReporterTriggerMessage() // 老库补迁移:让 reporter 回传 evidence_version(一次性)
+	s.seedFactInputSchema()           // 修复已存 record_fact 的 facts-only schema
+	s.refreshRecordFactContract()     // 仅替换仍等于旧默认文案的 record_fact 描述
 	s.migrateReporterWorkflow()       // 修复旧库残留的 reproduction 工具/提示词绑定
 	if s.m.pg.GetBool(settingBrowserScreenshot, defaultBrowserScreenshot) {
 		// Re-apply the opt-in after startup seeding so an existing database gets

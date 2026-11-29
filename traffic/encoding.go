@@ -5,7 +5,6 @@ import (
 	"compress/flate"
 	"compress/gzip"
 	"compress/zlib"
-	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -46,7 +45,7 @@ func decodeBody(header http.Header, body []byte, limit int) (out []byte, ok bool
 		return nil, false
 	}
 	out, err := io.ReadAll(io.LimitReader(zr, int64(limit)))
-	if err != nil && (!errors.Is(err, io.ErrUnexpectedEOF) || len(out) == 0) {
+	if err != nil && len(out) == 0 {
 		return nil, false
 	}
 	return out, true

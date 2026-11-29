@@ -1240,14 +1240,16 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 			if err != nil || goalNode == nil || goalNode.Kind != db.KindGoal {
 				return actool.Errorf("goal_id 必须是本任务的目标节点（关联任务目标只读）"), nil
 			}
-			evidenceNode, err := t.ts.GetNodeWithSources(ev)
+			evidenceNode, err := t.ts.GetNode(ev)
 			if err != nil || evidenceNode == nil || (evidenceNode.Kind != db.KindFact && evidenceNode.Kind != db.KindFinding) {
-				return actool.Errorf("evidence_id 必须是本任务或直接关联任务的事实/漏洞节点"), nil
+				return actool.Errorf("evidence_id 必须是本任务的事实/漏洞节点（关联任务证据只读）"), nil
 			}
 			if evidenceNode.Kind == db.KindFact {
 				var fp map[string]any
 				_ = json.Unmarshal(evidenceNode.Payload, &fp)
-				if prov, ok := fp["provenance"].(string); ok && prov == factProvenanceUnverified {
+				prov, _ := fp["provenance"].(string)
+				prov = strings.TrimSpace(prov)
+				if prov == "" || prov == factProvenanceUnverified || prov == factProvenanceCaptured {
 					note, _ := fp["provenance_note"].(string)
 					if note == "" {
 						note = "its evidence is not tied to a recorded activity"

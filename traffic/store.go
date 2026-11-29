@@ -3,6 +3,7 @@ package traffic
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -179,9 +180,9 @@ func whereSQL(q ListQuery, a *sqlArgs, c exchangeCols) (string, error) {
 	like := a.like()
 	if h := strings.TrimSpace(q.Host); h != "" {
 		if q.HostLike {
-			add(c.host + " " + like + " " + a.ph("%"+h+"%"))
+			add("lower(" + c.host + ") " + like + " " + a.ph("%"+strings.ToLower(h)+"%"))
 		} else {
-			add(c.host + " = " + a.ph(h))
+			add("lower(" + c.host + ") = " + a.ph(strings.ToLower(h)))
 		}
 	}
 	if q.ExactHosts != nil {
@@ -208,9 +209,13 @@ func whereSQL(q ListQuery, a *sqlArgs, c exchangeCols) (string, error) {
 		add("(" + c.url + " " + like + " " + a.ph("%"+s+"%") + " OR " + c.template + " " + like + " " + a.ph("%"+s+"%") + ")")
 	}
 	if auth := strings.TrimSpace(q.Authority); auth != "" {
-		add("(" + c.url + " " + like + " " + a.ph("%://"+auth+"/%") +
-			" OR " + c.url + " " + like + " " + a.ph("%://"+auth+"?%") +
-			" OR " + c.url + " " + like + " " + a.ph("%://"+auth) + ")")
+		host, port, err := net.SplitHostPort(auth)
+		if err != nil {
+			host, port = auth, ""
+		}
+		if port != "" {
+			add("(" + anchoredAuthorityCond(c.url, host, port, a.ph) + ")")
+		}
 	}
 	if cond, ok := statusSQL(q.Status, c.status, a.ph); ok {
 		add(cond)

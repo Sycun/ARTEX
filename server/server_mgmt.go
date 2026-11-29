@@ -1988,9 +1988,9 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if existing != nil {
-			same := sameLLMEndpoint(p.Format, p.BaseURL, existing.Format, existing.BaseURL)
+			same := sameLLMRoute(p.Format, p.BaseURL, p.Proxy, existing.Format, existing.BaseURL, existing.Proxy)
 			if !same && strings.TrimSpace(p.APIKey) == "" {
-				writeErr(w, http.StatusBadRequest, "changing the endpoint requires a new API key")
+				writeErr(w, http.StatusBadRequest, "changing the endpoint or proxy requires a new API key")
 				return
 			}
 			if !same {
@@ -2201,7 +2201,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 				baseURL = p.BaseURL
 			}
 			if apiKey == "" {
-				if !sameLLMEndpoint(provider, baseURL, p.Format, p.BaseURL) {
+				if !sameLLMRoute(provider, baseURL, req.Proxy, p.Format, p.BaseURL, p.Proxy) {
 					writeJSON(w, 200, map[string]any{"ok": false, "error": withheldLLMKeyMessage(true)})
 					return
 				}

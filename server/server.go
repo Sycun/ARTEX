@@ -431,12 +431,28 @@ func (s *Server) requestConcurrencyReconcile() {
 
 // Restored deadline and worker loops must inherit the same context as new tasks,
 // including the side-question checkpoint publisher installed during startup.
+func flushActivityOutbox(t *Task) {
+	if t == nil || t.Store == nil {
+		return
+	}
+	n, err := t.Store.FlushActivityOutbox()
+	if err != nil {
+		log.Printf("[activity] task %s outbox: %v", t.ID, err)
+	} else if n > 0 {
+		log.Printf("[activity] task %s stored %d activities recovered from the outbox", t.ID, n)
+	}
+}
+
 func (s *Server) restoreTaskRuntimes() {
 	if s.mode == ModeWorker {
+		for _, t := range s.m.LoadExisting() {
+			flushActivityOutbox(t)
+		}
 		return
 	}
 	if s.mode == ModeAPI {
 		for _, t := range s.m.LoadExisting() {
+			flushActivityOutbox(t)
 			life := t.lifecycleSnapshot()
 			if life.Paused || life.Queued || life.Status == "created" || isTerminalStatus(life.Status) {
 				continue
@@ -457,6 +473,7 @@ func (s *Server) restoreTaskRuntimes() {
 		if n, _ := t.Store.ResetRunningIntents(); n > 0 {
 			log.Printf("[engine] task %s 重置 %d 个残留 running 意图为 open", t.ID, n)
 		}
+		flushActivityOutbox(t)
 		if lifecycle.Paused {
 			s.engine.Pause(t.ID, agent.AbortPausedOnReload)
 		}
@@ -1375,7 +1392,8 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 // version is protected by the normal JWT middleware and optional Basic Auth gate.
 func (s *Server) version(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	out := map[string]any{"version": BuildVersion}
+	info := currentBuildInfo(BuildVersion, BuildCommit)
+	out := map[string]any{"version": BuildVersion, "build": info}
 	if s.isolation.Mode != "" {
 		out["isolation"] = s.isolation
 	}
@@ -1832,13 +1850,14 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		}
 		cfg.ContextWindowK = k
 	}
-	if cfg.APIKey == "" {
-		s.cfgMu.Lock()
-		cfg.APIKey = s.llmCfg.APIKey // keep existing key if not re-entered
-		s.cfgMu.Unlock()
+	s.cfgMu.Lock()
+	saved := s.llmCfg
+	s.cfgMu.Unlock()
+	if cfg.APIKey == "" && sameLLMRoute(req.Provider, req.BaseURL, cfg.Proxy, saved.Provider(), saved.BaseURL, saved.Proxy) {
+		cfg.APIKey = saved.APIKey
 	}
-	if cfg.APIKey == "" {
-		writeErr(w, 400, "api_key required")
+	if cfg.NeedsAPIKey() && cfg.APIKey == "" {
+		writeErr(w, 400, withheldLLMKeyMessage(saved.APIKey != ""))
 		return
 	}
 	// Validate provider construction before persisting it as the active profile.
@@ -1896,8 +1915,12 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 				if model == "" {
 					model = p.Model
 				}
+				proxy := strings.TrimSpace(req.Proxy)
+				if proxy == "" {
+					proxy = strings.TrimSpace(p.Proxy)
+				}
 				if apiKey == "" {
-					if sameLLMEndpoint(prov, base, p.Format, p.BaseURL) {
+					if sameLLMRoute(prov, base, proxy, p.Format, p.BaseURL, p.Proxy) {
 						apiKey = strings.TrimSpace(p.APIKey)
 						baseURL = base
 					} else {
@@ -1906,6 +1929,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 				} else if baseURL == "" {
 					baseURL = p.BaseURL
 				}
+				req.Proxy = proxy
 			}
 		}
 		if apiKey == "" {
@@ -1984,7 +2008,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 			if req.MaxTokensField == nil {
 				cfg.MaxTokensField = p.MaxTokensField
 			}
-			if cfg.CustomHeaders == "" {
+			if cfg.CustomHeaders == "" && sameLLMCredentialRoute(cfg, p.Format, p.BaseURL, p.Proxy) {
 				cfg.CustomHeaders = p.CustomHeaders
 			}
 		}
@@ -1998,10 +2022,11 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	withheld := false
 	if strings.TrimSpace(req.APIKey) == "" && stored != nil {
-		if sameLLMEndpoint(req.Provider, req.BaseURL, stored.Format, stored.BaseURL) {
+		if sameLLMCredentialRoute(cfg, stored.Format, stored.BaseURL, stored.Proxy) {
 			cfg.APIKey = strings.TrimSpace(stored.APIKey)
 		} else {
 			cfg.APIKey = ""
+			cfg.CustomHeaders = req.CustomHeaders
 			withheld = true
 		}
 	}
@@ -2009,8 +2034,11 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		s.cfgMu.Lock()
 		global := s.llmCfg
 		s.cfgMu.Unlock()
-		if global.APIKey != "" && sameLLMEndpoint(req.Provider, req.BaseURL, global.Provider(), global.BaseURL) {
+		if global.APIKey != "" && sameLLMCredentialRoute(cfg, global.Provider(), global.BaseURL, global.Proxy) {
 			cfg.APIKey = global.APIKey
+			if cfg.CustomHeaders == "" {
+				cfg.CustomHeaders = global.CustomHeaders
+			}
 		} else if global.APIKey != "" {
 			withheld = true
 		}
@@ -2048,7 +2076,7 @@ func sameLLMEndpoint(provA, baseA, provB, baseB string) bool {
 
 func withheldLLMKeyMessage(withheld bool) string {
 	if withheld {
-		return "未提供 API Key：已保存的密钥只会发往保存时的服务商和地址，测试其它地址请重新输入密钥"
+		return "未提供 API Key：已保存的密钥只会沿保存时的服务商、地址和代理发送，测试其它路线请重新输入密钥"
 	}
 	return "未提供 API Key"
 }
@@ -2201,7 +2229,7 @@ func (s *Server) createTaskFromRequest(req createTaskReq) (*Task, *taskCreateErr
 		}
 		return nil, &taskCreateError{500, err.Error()}
 	}
-	log.Printf("[task] 新建任务 #%s «%s» 目标: %s", t.ID, req.Description, req.Goal)
+	log.Printf("[task] 新建任务 #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
 	if taskNum, parseErr := strconv.ParseInt(t.ID, 10, 64); parseErr == nil && taskNum > 0 {
 		for _, c := range req.Credentials {
 			if _, credErr := s.m.PG().UpsertTaskCredential(taskNum, db.TaskCredentialInput{
@@ -4374,10 +4402,16 @@ func (s *Server) getTrafficExchange(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[traffic] stream info for %s: %v", id, serr)
 	}
 	rewritten, ruleIDs, _ := tr.RewriteInfo(id)
-	writeJSON(w, 200, map[string]any{
+	out := map[string]any{
 		"req": req, "resp": resp, "stream_count": count, "stream_kind": kind,
 		"rewritten": rewritten, "rewrite_rules": ruleIDs,
-	})
+	}
+	if meta, merr := tr.Meta(id); merr == nil {
+		out["id"], out["ts"] = meta.ID, meta.TS
+	} else {
+		log.Printf("[traffic] metadata for %s: %v", id, merr)
+	}
+	writeJSON(w, 200, out)
 }
 
 // getTrafficBlob streams one oversized body by its sha256. Bodies past the inline
@@ -4575,10 +4609,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		NoaCompaction *bool `json:"noa_compaction"`
 		// 漏洞 IM 推送的全局项。三者都由投递引擎每轮读一次，改完即时生效，
 		// 不需要重建 agent 或重启。
-		NotifyEnabled    *bool   `json:"notify_enabled"`
-		NotifyBaseURL    *string `json:"notify_public_base_url"`
-		NotifyDigestMins *int    `json:"notify_digest_interval_min"`
-		NoiseProfile     *string `json:"noise_profile"`
+		NotifyEnabled       *bool    `json:"notify_enabled"`
+		NotifyBaseURL       *string  `json:"notify_public_base_url"`
+		NotifyDigestMins    *int     `json:"notify_digest_interval_min"`
+		NoiseProfile        *string  `json:"noise_profile"`
 		TriageProfileID     *int64   `json:"triage_profile_id"`
 		TriageMinConfidence *float64 `json:"triage_min_confidence"`
 	}
@@ -5313,28 +5347,27 @@ func (s *Server) gc(w http.ResponseWriter, r *http.Request) {
 
 // --- utils ---
 
+// cors reflects Access-Control-Allow-Origin only for the console's own origin,
+// plus a loopback dev console on another port. Enterprise cookie writes stay
+// on enterpriseSameOrigin; this header no longer uses a wildcard.
 func (s *Server) cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		// Next dev and the Go SSE endpoint use different ports on the same
-		// loopback host. Allow the gate cookie only for that local pairing.
 		origin := r.Header.Get("Origin")
-		u, err := url.Parse(origin)
-		host, _, hostErr := net.SplitHostPort(r.Host)
-		if hostErr != nil {
-			host = r.Host
+		allowed := origin != "" && (originMatchesRequest(r) || loopbackOrigin(r))
+		if origin != "" {
+			w.Header().Add("Vary", "Origin")
 		}
-		if !s.entMode && err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() == host &&
-			(host == "localhost" || host == "127.0.0.1" || host == "::1") {
+		if allowed {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Allow-Credentials", "true")
-		}
-		w.Header().Add("Vary", "Origin")
-		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(204)
-			return
+			w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, Last-Event-ID")
+			if !s.entMode && loopbackOrigin(r) {
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+			}
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(204)
+				return
+			}
 		}
 		next.ServeHTTP(w, r)
 	})

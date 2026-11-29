@@ -4,8 +4,11 @@ go 1.26.10
 
 require (
 	github.com/Autumn-27/norma v0.4.11
+	github.com/andybalholm/brotli v1.2.1
+	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.25
 	github.com/golang-jwt/jwt/v5 v5.3.1
 	github.com/google/uuid v1.6.0
+	github.com/gorilla/websocket v1.5.3
 	github.com/jackc/pgx/v5 v5.10.0
 	github.com/klauspost/compress v1.18.6
 	github.com/lqqyt2423/go-mitmproxy v1.9.5
@@ -13,16 +16,14 @@ require (
 	github.com/projectdiscovery/dnsx v1.2.3
 	golang.org/x/crypto v0.59.0
 	golang.org/x/net v0.62.0
+	golang.org/x/sys v0.50.0
 	golang.org/x/text v0.44.0
 	modernc.org/sqlite v1.52.0
 	mvdan.cc/sh/v3 v3.14.1
 )
 
 require (
-	github.com/andybalholm/brotli v1.2.1 // indirect
 	github.com/asaskevich/govalidator v0.0.0-20230301143203-a9d515a09cc2 // indirect
-	github.com/aws/aws-sdk-go-v2 v1.47.5 // indirect
-	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.25 // indirect
 	github.com/aws/smithy-go v1.28.7 // indirect
 	github.com/aymerick/douceur v0.2.0 // indirect
 	github.com/creack/pty v1.1.24 // indirect
@@ -30,7 +31,6 @@ require (
 	github.com/gaissmai/bart v0.26.0 // indirect
 	github.com/golang/groupcache v0.0.0-20210331224755-41bb18bfe9da // indirect
 	github.com/gorilla/css v1.0.1 // indirect
-	github.com/gorilla/websocket v1.5.3 // indirect
 	github.com/hinshun/vt10x v0.0.0-20220301184237-5011da428d02 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
@@ -54,7 +54,6 @@ require (
 	golang.org/x/exp v0.0.0-20250106191152-7588d65b2ba8 // indirect
 	golang.org/x/mod v0.42.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/tools v0.52.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
 	modernc.org/libc v1.72.3 // indirect
@@ -62,6 +61,6 @@ require (
 	modernc.org/memory v1.11.0 // indirect
 )
 
-// Autumn-27/norma has no v0.4.11. BaaRai/Norma v0.4.11 is the fork that carries
-// the process-tree memory watchdog, UTF-8 truncation alignment and streaming fixes.
-replace github.com/Autumn-27/norma => github.com/BaaRai/Norma v0.4.11
+// Autumn-27/norma has no v0.4.12. BaaRai/Norma v0.4.12 is the fork that carries
+// the process-tree memory watchdog, resume pairing and thinking fixes.
+replace github.com/Autumn-27/norma => github.com/BaaRai/Norma v0.4.12

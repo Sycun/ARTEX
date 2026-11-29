@@ -348,6 +348,20 @@ CREATE INDEX IF NOT EXISTS idx_act_result_created
     INCLUDE (input_tokens, output_tokens, cache_read_tokens)
     WHERE kind = 'result';
 
+-- Activities that could not be inserted are replayed once the parent exploration
+-- accepts them. No foreign key: the row has to survive the missing parent that
+-- caused the original failure. This queue is not monthly-partitioned.
+CREATE TABLE IF NOT EXISTS activity_outbox (
+    id BIGSERIAL PRIMARY KEY,
+    exploration_id BIGINT NOT NULL,
+    payload JSONB NOT NULL,
+    last_error TEXT,
+    attempts INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS activity_outbox_exploration_idx
+    ON activity_outbox (exploration_id, id);
+
 -- main_sessions records the resettable main-agent conversation segments of a task.
 -- Segment 0 (the original session) is implicit and never stored; this table holds
 -- only the extra segments created by "新建会话" (seq >= 1). The current segment is

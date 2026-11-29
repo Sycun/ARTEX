@@ -139,8 +139,8 @@ func TestExtractTokenSources(t *testing.T) {
 	r := httptest.NewRequest(http.MethodGet, "/api/exploration/activity/stream?token=query", nil)
 	enterprise := &Server{entMode: true}
 	standalone := &Server{}
-	if got := standalone.extractToken(r); got != "query" {
-		t.Fatalf("standalone query token = %q", got)
+	if got := standalone.extractToken(r); got != "" {
+		t.Fatalf("standalone query token = %q, want refused", got)
 	}
 	if got := enterprise.extractToken(r); got != "" {
 		t.Fatalf("enterprise accepted a query token")

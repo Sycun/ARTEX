@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -119,7 +120,8 @@ func verifyJWT(tokenStr string, key []byte) bool {
 	return err == nil && t.Valid && claims["ent"] == nil
 }
 
-// extractToken also accepts legacy SSE query tokens in standalone mode.
+// extractToken reads the JWT from Authorization: Bearer or the session cookie.
+// URLs must never carry reusable session credentials, including for SSE.
 func (s *Server) extractToken(r *http.Request) string {
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
 		return strings.TrimPrefix(h, "Bearer ")
@@ -127,10 +129,55 @@ func (s *Server) extractToken(r *http.Request) string {
 	if c, err := r.Cookie("artex_token"); err == nil && c.Value != "" {
 		return c.Value
 	}
-	if s.entMode {
-		return ""
+	return ""
+}
+
+// originMatchesRequest checks the Origin header against the request's scheme
+// and host:port. It does not trust Sec-Fetch-Site.
+func originMatchesRequest(r *http.Request) bool {
+	o, err := url.Parse(r.Header.Get("Origin"))
+	if err != nil || o.Host == "" || o.Scheme == "" {
+		return false
 	}
-	return r.URL.Query().Get("token")
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return strings.EqualFold(o.Scheme, scheme) && hostWithPort(o.Host, scheme) == hostWithPort(r.Host, scheme)
+}
+
+func hostWithPort(host, scheme string) string {
+	u := &url.URL{Host: host}
+	name := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if port == "" {
+		if scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return name + ":" + port
+}
+
+// loopbackOrigin allows the next dev console on another loopback port to call
+// the Go API. same-origin CSRF checks stay strict; this is only for CORS.
+func loopbackOrigin(r *http.Request) bool {
+	o, err := url.Parse(r.Header.Get("Origin"))
+	if err != nil || o.Host == "" {
+		return false
+	}
+	target := url.URL{Host: r.Host}
+	return isLoopbackHost(o.Hostname()) && isLoopbackHost(target.Hostname())
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
 }
 
 func (s *Server) enterpriseSameOrigin(r *http.Request) bool {

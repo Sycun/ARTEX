@@ -281,7 +281,7 @@ func requestHeaderLinesOf(header http.Header, urlHost, rawHost string) string {
 
 // storeDir reports whether name is one of the traffic store's own directories.
 func storeDir(name string) bool {
-	switch name {
+	switch strings.ToLower(name) {
 	case "_index", "_blobs", "_ca", "_delete_staging":
 		return true
 	default:
@@ -362,13 +362,18 @@ ORDER BY ts DESC LIMIT 8`, fromTS, toTS, arg)
 }
 
 func (t *Traffic) decodedResponseContains(id, line string) bool {
+	_, dec, ok := t.decodedResponse(id)
+	return ok && strings.Contains(string(dec), line)
+}
+
+func (t *Traffic) decodedResponse(id string) (head string, body []byte, ok bool) {
 	_, _, respHead, respBody, err := t.loadFullExchange(id, "")
 	if err != nil {
-		return false
+		return "", nil, false
 	}
 	_, _, headers := parseStoredResponseHead(respHead)
 	h := http.Header{}
 	h.Set("Content-Encoding", findHeaderValue(headers, "Content-Encoding"))
 	dec, ok := decodeBody(h, respBody, maxIndexBody)
-	return ok && strings.Contains(string(dec), line)
+	return respHead, dec, ok
 }
