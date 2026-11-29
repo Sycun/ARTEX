@@ -9,6 +9,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 
@@ -90,9 +91,15 @@ func TestEnterpriseOriginalHTTP(t *testing.T) {
 
 func newEnterpriseHTTPTestServer(t *testing.T) *Server {
 	t.Helper()
-	dsn := "postgres://artex@127.0.0.1:55432/artex_enterprise_http?sslmode=disable"
+	dsn := os.Getenv("ARTEX_ENT_PG_DSN")
+	if dsn == "" {
+		dsn = "postgres://artex@127.0.0.1:55432/artex_enterprise_http?sslmode=disable"
+	}
 	store, err := db.Open(dsn)
 	if err != nil {
+		if os.Getenv("ARTEX_ENT_PG_DSN") == "" {
+			t.Skipf("enterprise test postgres unavailable (%v)", err)
+		}
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })

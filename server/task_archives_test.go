@@ -16,6 +16,7 @@ import (
 )
 
 func TestEnterpriseColdArchiveStorage(t *testing.T) {
+	skipWithoutDSN(t)
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)

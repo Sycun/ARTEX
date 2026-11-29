@@ -17,6 +17,7 @@ import (
 )
 
 func TestFindingGroupsNoResultStopReason(t *testing.T) {
+	skipWithoutDSN(t)
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)
@@ -455,6 +456,7 @@ func TestDeleteFindingsValidation(t *testing.T) {
 }
 
 func TestDeleteFindingsEndpoint(t *testing.T) {
+	skipWithoutDSN(t)
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		t.Fatal(err)

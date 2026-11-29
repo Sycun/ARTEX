@@ -1415,9 +1415,29 @@ func (s *Server) Handler() http.Handler {
 // --- handlers ---
 
 // health requires the optional Basic Auth gate but no admin JWT, and exposes no application fingerprints.
+// Signed-in callers additionally receive the startup isolation status when set.
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, map[string]any{"ok": true})
+	out := map[string]any{"ok": true}
+	if s.isolation.Mode != "" && s.healthSignedIn(r) {
+		out["isolation"] = s.isolation
+	}
+	writeJSON(w, 200, out)
+}
+
+func (s *Server) healthSignedIn(r *http.Request) bool {
+	tok := s.extractToken(r)
+	if tok == "" {
+		return false
+	}
+	if s.entMode {
+		if sid, ok := s.enterpriseSessionID(tok); ok && s.ent != nil {
+			actor, err := s.ent.TouchSession(r.Context(), sid)
+			return err == nil && actor.Gate() == "ready"
+		}
+		return false
+	}
+	return len(s.jwtKey) > 0 && verifyJWT(tok, s.jwtKey)
 }
 
 // version is protected by the normal JWT middleware and optional Basic Auth gate.

@@ -107,7 +107,7 @@ func TestSSEBearerPreflight(t *testing.T) {
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("same-origin preflight status=%d", w.Code)
 	}
-	if got := w.Header().Get("Access-Control-Allow-Headers"); got != "Content-Type, Authorization, Last-Event-ID" {
+	if got := w.Header().Get("Access-Control-Allow-Headers"); got != "Content-Type, Authorization, Last-Event-ID, X-Artex-Locale" {
 		t.Fatalf("SSE credential/cursor headers not allowed: %q", got)
 	}
 }
