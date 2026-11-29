@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -69,17 +70,19 @@ func main() {
 }
 
 type runtimeConfig struct {
-	Addr              string
-	DataDir           string
-	Proxy             string
-	Mode              string
-	WorkerID          string
-	WorkerZone        string
-	WorkerConcurrency int
-	ExecUID           int
-	ExecGID           int
-	ExecExplicit      bool
-	DevNoIsolation    bool
+	Addr                     string
+	DataDir                  string
+	Proxy                    string
+	Mode                     string
+	WorkerID                 string
+	WorkerZone               string
+	WorkerConcurrency        int
+	ExecUID                  int
+	ExecGID                  int
+	ExecExplicit             bool
+	DevNoIsolation           bool
+	SharedBrowser            bool
+	SharedBrowserLockTimeout time.Duration
 }
 
 func parseRuntimeConfig(fs *flag.FlagSet, args []string, getenv func(string) string) (runtimeConfig, error) {
@@ -93,6 +96,8 @@ func parseRuntimeConfig(fs *flag.FlagSet, args []string, getenv func(string) str
 	execUID := fs.Int("exec-uid", server.DefaultExecUID, "UID agent subprocesses drop to on Linux when running as root (-1 to disable)")
 	execGID := fs.Int("exec-gid", server.DefaultExecGID, "GID agent subprocesses drop to on Linux when running as root")
 	devNoIsolation := fs.Bool(server.DevNoIsolationFlag, false, "DEVELOPMENT ONLY: allow startup on Linux as root if the agent isolation self-test fails")
+	sharedBrowser := fs.Bool("shared-browser", false, "opt-in shared Chromium for live view and operator takeover (env ARTEX_SHARED_BROWSER)")
+	sharedBrowserLock := fs.Duration("shared-browser-lock-timeout", server.DefaultSharedBrowserLockTimeout, "idle operator lock timeout (env ARTEX_SHARED_BROWSER_LOCK_TIMEOUT)")
 	if err := fs.Parse(args); err != nil {
 		return runtimeConfig{}, err
 	}
@@ -103,17 +108,27 @@ func parseRuntimeConfig(fs *flag.FlagSet, args []string, getenv func(string) str
 		}
 	})
 	cfg := runtimeConfig{
-		Addr:              *addr,
-		DataDir:           *dataDir,
-		Proxy:             *proxy,
-		Mode:              *mode,
-		WorkerID:          *workerID,
-		WorkerZone:        *workerZone,
-		WorkerConcurrency: *workerConcurrency,
-		ExecUID:           *execUID,
-		ExecGID:           *execGID,
-		ExecExplicit:      execExplicit,
-		DevNoIsolation:    *devNoIsolation,
+		Addr:                     *addr,
+		DataDir:                  *dataDir,
+		Proxy:                    *proxy,
+		Mode:                     *mode,
+		WorkerID:                 *workerID,
+		WorkerZone:               *workerZone,
+		WorkerConcurrency:        *workerConcurrency,
+		ExecUID:                  *execUID,
+		ExecGID:                  *execGID,
+		ExecExplicit:             execExplicit,
+		DevNoIsolation:           *devNoIsolation,
+		SharedBrowser:            *sharedBrowser,
+		SharedBrowserLockTimeout: *sharedBrowserLock,
+	}
+	if v := strings.TrimSpace(getenv("ARTEX_SHARED_BROWSER")); v == "1" || strings.EqualFold(v, "true") {
+		cfg.SharedBrowser = true
+	}
+	if v := strings.TrimSpace(getenv("ARTEX_SHARED_BROWSER_LOCK_TIMEOUT")); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			cfg.SharedBrowserLockTimeout = d
+		}
 	}
 	if v := getenv("ARTEX_MODE"); v != "" {
 		cfg.Mode = v
@@ -290,7 +305,7 @@ func run() int {
 		WorkerID:    cfg.WorkerID,
 		Zone:        cfg.WorkerZone,
 		Concurrency: cfg.WorkerConcurrency,
-	}, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isoStatus))
+	}, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isoStatus), server.WithSharedBrowser(cfg.SharedBrowser), server.WithSharedBrowserLockTimeout(cfg.SharedBrowserLockTimeout))
 	defer srv.Close()
 	if cfg.Mode == "worker" {
 		log.Printf("ARTEX %s worker %s zone=%s concurrency=%d (data=%s)", version, cfg.WorkerID, cfg.WorkerZone, cfg.WorkerConcurrency, cfg.DataDir)

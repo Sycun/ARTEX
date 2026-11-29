@@ -262,6 +262,49 @@ export const messages = {
     "No findings eligible for AI auto-merge (at least 2 findings per task required)",
   ],
   "findingsAutoMerge.failed": ["启动 AI 自动合并失败：{{message}}", "Failed to start AI auto-merge: {{message}}"],
+  "New tab": ["新标签页", "New tab"],
+  "The live browser view needs the ARTEX backend.": ["实时浏览器画面需要 ARTEX 后端。", "The live browser view needs the ARTEX backend."],
+  "Waiting for the first frame…": ["正在等待第一帧…", "Waiting for the first frame…"],
+  "The shared browser starts when an agent first uses a browser tool. Start it now to sign in to the target before a task runs.": [
+    "共享浏览器会在 Agent 第一次使用浏览器工具时启动。也可以现在启动，先登录目标再跑任务。",
+    "The shared browser starts when an agent first uses a browser tool. Start it now to sign in to the target before a task runs.",
+  ],
+  "Start browser": ["启动浏览器", "Start browser"],
+  "Shared browser": ["共享浏览器", "Shared browser"],
+  "The browser your agents drive. Take over to solve a CAPTCHA, enter a code or sign in, then hand it back; the agent continues in the same tab.": [
+    "这是 Agent 正在使用的浏览器。你可以接管以处理验证码、验证码或登录，然后交还；Agent 会在同一标签页继续。",
+    "The browser your agents drive. Take over to solve a CAPTCHA, enter a code or sign in, then hand it back; the agent continues in the same tab.",
+  ],
+  "You have control": ["你正在控制", "You have control"],
+  "Agent driving: {{agent}}": ["Agent 正在操作：{{agent}}", "Agent driving: {{agent}}"],
+  Idle: ["空闲", "Idle"],
+  "Reconnecting…": ["正在重连…", "Reconnecting…"],
+  "The shared browser is turned off on this server (-shared-browser=false). Each agent run uses a private headless browser instead.": [
+    "此服务器未开启共享浏览器（-shared-browser=false）。每次 Agent 运行使用独立的无头浏览器。",
+    "The shared browser is turned off on this server (-shared-browser=false). Each agent run uses a private headless browser instead.",
+  ],
+  "Human check on this page: {{kind}}. The agent's page actions wait until you deal with it.": [
+    "此页面需要人工处理：{{kind}}。在你处理完之前，Agent 的页面操作会等待。",
+    "Human check on this page: {{kind}}. The agent's page actions wait until you deal with it.",
+  ],
+  "Take over": ["接管", "Take over"],
+  Back: ["后退", "Back"],
+  Forward: ["前进", "Forward"],
+  Reload: ["刷新", "Reload"],
+  Address: ["地址", "Address"],
+  Tab: ["标签页", "Tab"],
+  "Close tab": ["关闭标签页", "Close tab"],
+  "Hand back": ["交还", "Hand back"],
+  "Shared browser view": ["共享浏览器画面", "Shared browser view"],
+  "Live view of the shared browser": ["共享浏览器实时画面", "Live view of the shared browser"],
+  "Click and type in the view. Agent browser tools are paused until you press Hand back.": [
+    "可以在画面里点击和输入。在你按下交还之前，Agent 的浏览器工具会暂停。",
+    "Click and type in the view. Agent browser tools are paused until you press Hand back.",
+  ],
+  "Clicking or typing in the view takes control from the agent.": [
+    "在画面里点击或输入会从 Agent 手中接管控制。",
+    "Clicking or typing in the view takes control from the agent.",
+  ],
 } satisfies Record<string, readonly [string, string]>;
 
 const statuses: Record<string, readonly (readonly [string, string, string])[]> = {

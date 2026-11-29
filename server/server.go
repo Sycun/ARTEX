@@ -74,12 +74,15 @@ type Server struct {
 	pwdLimit       *loginLimiter  // attempt limit on POST /api/auth/change-password
 	trustedProxies []netip.Prefix // ARTEX_TRUSTED_PROXIES; see clientIP
 
-	entMode      bool
-	ent          *enterprise.Service
-	readyPG      readyCache
-	chatBridges  *chatBridgeRunner
-	oidc         OIDCProvider
-	publicOrigin string
+	entMode                  bool
+	ent                      *enterprise.Service
+	readyPG                  readyCache
+	chatBridges              *chatBridgeRunner
+	browser                  *sharedBrowser
+	sharedBrowserOn          bool
+	sharedBrowserLockTimeout time.Duration
+	oidc                     OIDCProvider
+	publicOrigin             string
 
 	// mcpStoreOverride replaces the PostgreSQL-backed MCP server store in tests.
 	mcpStoreOverride mcpStore
@@ -319,7 +322,18 @@ func NewRuntime(ctx context.Context, m *Manager, skillDir string, dataDir string
 			}
 			return a.TaskTimeoutWrapupMaxTurns, true
 		}
-		wireAgentAugment(m.pg, s.skillDir, m.dir, s.hostTools, s.execPriv) // 可见 skills/MCP + 流量/编排 host 工具装配进 agent 工具集
+		if s.sharedBrowserOn {
+			timeout := s.sharedBrowserLockTimeout
+			if timeout <= 0 {
+				timeout = DefaultSharedBrowserLockTimeout
+			}
+			s.browser = newSharedBrowser(ctx, sharedBrowserConfig{
+				ProfileDir:          filepath.Join(m.dir, sharedBrowserProfileDir),
+				Priv:                s.execPriv,
+				OperatorLockTimeout: timeout,
+			})
+		}
+		wireAgentAugment(m.pg, s.skillDir, m.dir, s.hostTools, s.browser, s.execPriv) // 可见 skills/MCP + 流量/编排 host 工具装配进 agent 工具集
 		domainReg := buildDomainReg(m.Assets())
 		wireTools(m.pg, domainReg) // 内置工具表：按 agent 过滤 + 覆盖描述/schema + 注入默认值
 		seedPrompts(m.pg)          // 内置 agent 默认提示词正文播种进 agent_prompts(仅空时)
@@ -1061,6 +1075,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/control", s.control)
 	mux.HandleFunc("POST /api/tasks/{id}/resume", s.resumeTask)
 	mux.HandleFunc("POST /api/tasks/{id}/retarget", s.retargetTaskHandler)
+	s.registerSharedBrowserRoutes(mux)
 	mux.HandleFunc("PUT /api/tasks/{id}/llm", s.updateTaskLLMProfiles)
 	mux.HandleFunc("GET /api/tasks/{id}/llm/resolution", s.taskLLMResolutionHandler)
 	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/control", s.controlIntent)

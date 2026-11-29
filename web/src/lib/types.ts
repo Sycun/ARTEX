@@ -2217,6 +2217,53 @@ export interface TaskFileEntry extends WorkspaceEntry {
   intent_title?: string;
   intent_state?: string;
 }
+export interface SharedBrowserTab {
+  id: string;
+  url: string;
+  title: string;
+}
+
+export interface SharedBrowserStatus {
+  enabled: boolean;
+  running: boolean;
+  error?: string;
+  tabs: SharedBrowserTab[];
+  viewed: string;
+  operator: boolean;
+  agent: string;
+  profile_scope?: string;
+  captcha?: { kind: string; url: string; since: string };
+  width: number;
+  height: number;
+}
+
+export type SharedBrowserAction =
+  | "take"
+  | "release"
+  | "select_tab"
+  | "goto"
+  | "back"
+  | "forward"
+  | "reload"
+  | "new_tab"
+  | "close_tab";
+
+export interface SharedBrowserInput {
+  kind: "mouse" | "wheel" | "key" | "text";
+  type?: string;
+  x?: number;
+  y?: number;
+  button?: "left" | "middle" | "right" | "none";
+  clickCount?: number;
+  deltaX?: number;
+  deltaY?: number;
+  modifiers?: number;
+  key?: string;
+  code?: string;
+  text?: string;
+  keyCode?: number;
+}
+
 export interface TaskFileListing {
   path: string;
   entries: TaskFileEntry[];

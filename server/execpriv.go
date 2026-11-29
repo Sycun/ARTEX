@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"time"
 )
 
 // Agent process privilege. The server keeps running as root (the Docker image does),
@@ -90,6 +91,20 @@ func execIDString(id uint32) string { return strconv.FormatUint(uint64(id), 10) 
 
 // WithExecPrivilege sets the identity agent processes run under. The binary passes the
 // result of ResolveExecPrivilege; tests and other callers keep the zero value.
+const DefaultSharedBrowserLockTimeout = 15 * time.Minute
+
+func WithSharedBrowser(on bool) Option {
+	return func(s *Server) { s.sharedBrowserOn = on }
+}
+
+func WithSharedBrowserLockTimeout(d time.Duration) Option {
+	return func(s *Server) {
+		if d > 0 {
+			s.sharedBrowserLockTimeout = d
+		}
+	}
+}
+
 func WithExecPrivilege(p ExecPrivilege) Option {
 	return func(s *Server) { s.execPriv = p }
 }

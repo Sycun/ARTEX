@@ -137,6 +137,9 @@ import type {
   UsageStats,
   WorkspaceFile,
   WorkspaceListing,
+  SharedBrowserAction,
+  SharedBrowserInput,
+  SharedBrowserStatus,
 } from "@/lib/types";
 
 /**
@@ -422,6 +425,11 @@ export const api = {
       version: string;
       build?: { version: string; commit?: string; go_version?: string; build_time?: string; modified?: boolean };
     }>("/version", { cache: "no-store" }),
+  browserStatus: () => get<SharedBrowserStatus>("/browser/status").then((s) => ({ ...s, tabs: arr(s.tabs) })),
+  browserStart: (body?: { task_id?: number; session_id?: string }) => post<SharedBrowserStatus>("/browser/start", body),
+  browserControl: (action: SharedBrowserAction, target?: string) =>
+    post<SharedBrowserStatus>("/browser/control", { action, target: target ?? "" }),
+  browserInput: (events: SharedBrowserInput[]) => post<void>("/browser/input", { events }),
   systemMetrics: () => get<SystemMetrics>("/system/metrics"),
 
   // ---- 一键备份 / 恢复 ----

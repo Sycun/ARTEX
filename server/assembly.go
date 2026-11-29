@@ -23,9 +23,13 @@ import (
 // hostTools, if set, returns runtime host tools (currently the traffic tools when
 // capture is on) to add to EVERY agent's base list — the DB tools table then
 // filters them per-agent binding. Empty/nil → no host tools this run (capture off).
-func wireAgentAugment(pg *db.DB, skillDir, defaultWorkDir string, hostTools func() ([]actool.CoreTool, map[string][]string), priv ...ExecPrivilege) {
+func wireAgentAugment(pg *db.DB, skillDir, defaultWorkDir string, hostTools func() ([]actool.CoreTool, map[string][]string), browser *sharedBrowser, priv ...ExecPrivilege) {
 	ep := firstExecPriv(priv)
 	agent.ToolAugment = func(ctx context.Context, agentKey string) ([]actool.CoreTool, agent.DeferredInfo, func()) {
+		browserRunInfo := agent.RunInfoFrom(ctx)
+		browserHolder, browserLabel := browserRunHolder(browserRunInfo, agentKey)
+		usedSharedBrowser := false
+		var browserRevokes []func()
 		a, err := pg.GetAgentByKey(agentKey)
 		if err != nil || a == nil {
 			return nil, agent.DeferredInfo{}, nil
@@ -89,7 +93,16 @@ func wireAgentAugment(pg *db.DB, skillDir, defaultWorkDir string, hostTools func
 				if mcpWorkDir == "" {
 					mcpWorkDir = defaultWorkDir
 				}
-				cl, err := connectMCP(ctx, m, mcpWorkDir, ep)
+				dial, shared := m, false
+				if browser != nil && isSharedBrowserMCP(m) {
+					var revoke func()
+					dial, shared, revoke = prepareSharedBrowserMCP(ctx, browser, m, browserRunInfo, browserHolder)
+					if revoke != nil {
+						browserRevokes = append(browserRevokes, revoke)
+					}
+					usedSharedBrowser = usedSharedBrowser || shared
+				}
+				cl, err := connectMCP(ctx, dial, mcpWorkDir, ep)
 				if err != nil {
 					log.Printf("[mcp] %s 连接失败: %v", m.Name, err)
 					continue
@@ -108,7 +121,11 @@ func wireAgentAugment(pg *db.DB, skillDir, defaultWorkDir string, hostTools func
 						(agentKey != "reporter" || !pg.GetBool(settingBrowserScreenshot, defaultBrowserScreenshot)) {
 						continue
 					}
-					extra = append(extra, t)
+					tool := actool.CoreTool(t)
+					if shared {
+						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel}
+					}
+					extra = append(extra, tool)
 					allNames = append(allNames, t.Name())
 					serverTools[m.Name] = append(serverTools[m.Name], t.Name())
 					if directVisible && !skillGated {
@@ -180,6 +197,12 @@ func wireAgentAugment(pg *db.DB, skillDir, defaultWorkDir string, hostTools func
 		cleanup := func() {
 			for _, c := range closers {
 				_ = c.Close()
+			}
+			for _, rev := range browserRevokes {
+				rev()
+			}
+			if usedSharedBrowser && browser != nil {
+				browser.AgentDone(browserHolder)
 			}
 		}
 		def := agent.DeferredInfo{

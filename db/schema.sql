@@ -2614,6 +2614,34 @@ CREATE TABLE IF NOT EXISTS chat_bridges (
     created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE chat_bridges ADD COLUMN IF NOT EXISTS allowed_users JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE chat_bridges ADD COLUMN IF NOT EXISTS share_text BOOLEAN NOT NULL DEFAULT false;
+
+CREATE TABLE IF NOT EXISTS chat_bridge_chats (
+    kind       TEXT NOT NULL REFERENCES chat_bridges(kind) ON DELETE CASCADE,
+    chat_id    TEXT NOT NULL,
+    task_id    BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (kind, chat_id)
+);
+CREATE INDEX IF NOT EXISTS chat_bridge_chats_task_idx ON chat_bridge_chats(task_id);
+ALTER TABLE chat_bridge_chats ADD COLUMN IF NOT EXISTS chat_type TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS chat_bridge_approvals (
+    id           BIGSERIAL PRIMARY KEY,
+    kind         TEXT NOT NULL REFERENCES chat_bridges(kind) ON DELETE CASCADE,
+    chat_id      TEXT NOT NULL,
+    pending_id   BIGINT NOT NULL REFERENCES intercept_pending(id) ON DELETE CASCADE,
+    nonce_hash   TEXT NOT NULL UNIQUE,
+    message_id   TEXT NOT NULL DEFAULT '',
+    message_text TEXT NOT NULL DEFAULT '',
+    expires_at   TIMESTAMPTZ NOT NULL,
+    closed_at    TIMESTAMPTZ,
+    closed_by    TEXT NOT NULL DEFAULT '',
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (kind, chat_id, pending_id)
+);
+CREATE INDEX IF NOT EXISTS chat_bridge_approvals_open_idx ON chat_bridge_approvals(kind) WHERE closed_at IS NULL;
 
 -- Per-task dedicated test accounts (passwords sealed at rest via db/secrets.go colCredPass).
 CREATE TABLE IF NOT EXISTS task_credentials (

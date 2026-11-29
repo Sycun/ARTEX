@@ -25,6 +25,12 @@ func (s *Server) allowEnterpriseWorkbench(w http.ResponseWriter, r *http.Request
 			return false
 		}
 		return true
+	case "browser":
+		if !actor.Platform() && !s.memberOfAny(r.Context(), actor) {
+			writeProductError(w, http.StatusNotFound, "not_found", "找不到", nil)
+			return false
+		}
+		return true
 	case "task":
 		taskID, err := strconv.ParseInt(resource, 10, 64)
 		if err != nil || taskID <= 0 {
@@ -82,6 +88,8 @@ func (s *Server) memberOfAny(ctx context.Context, actor enterprise.Actor) bool {
 
 func classifyWorkbench(method, path string, q url.Values) (kind, resource string, write bool) {
 	switch {
+	case strings.HasPrefix(path, "/api/browser/"):
+		return "browser", "", method != http.MethodGet
 	case method == http.MethodGet && path == "/api/tasks":
 		return "list", "", false
 	case method == http.MethodGet && (path == "/api/task-categories" || path == "/api/llm/profiles"):
