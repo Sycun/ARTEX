@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 )
 
@@ -17,6 +18,8 @@ type ChatBridge struct {
 	Enabled      bool            `json:"enabled"`
 	Config       json.RawMessage `json:"config"`
 	AllowedChats []string        `json:"allowed_chats"`
+	AllowedUsers []string        `json:"allowed_users"`
+	ShareText    bool            `json:"share_text"`
 	PollOffset   int64           `json:"poll_offset"`
 	// ConfigVersion grows on every save; SetChatBridgeOffset only writes for
 	// the version the poller read.
@@ -28,12 +31,12 @@ type ChatBridge struct {
 // ErrChatBridgeNotFound is returned when no row exists for a kind.
 var ErrChatBridgeNotFound = errors.New("chat bridge not configured")
 
-const chatBridgeCols = `id, kind, enabled, config, allowed_chats, poll_offset, config_version, created_at, updated_at`
+const chatBridgeCols = `id, kind, enabled, config, allowed_chats, allowed_users, share_text, poll_offset, config_version, created_at, updated_at`
 
 func scanChatBridge(sc interface{ Scan(...any) error }) (*ChatBridge, error) {
 	var b ChatBridge
-	var cfg, allowed string
-	if err := sc.Scan(&b.ID, &b.Kind, &b.Enabled, &cfg, &allowed, &b.PollOffset, &b.ConfigVersion, &b.CreatedAt, &b.UpdatedAt); err != nil {
+	var cfg, allowed, users string
+	if err := sc.Scan(&b.ID, &b.Kind, &b.Enabled, &cfg, &allowed, &users, &b.ShareText, &b.PollOffset, &b.ConfigVersion, &b.CreatedAt, &b.UpdatedAt); err != nil {
 		return nil, err
 	}
 	plain, err := openSecret(colChatBridgeConfig, cfg)
@@ -46,6 +49,12 @@ func scanChatBridge(sc interface{ Scan(...any) error }) (*ChatBridge, error) {
 	}
 	if b.AllowedChats == nil {
 		b.AllowedChats = []string{}
+	}
+	if err := json.Unmarshal([]byte(users), &b.AllowedUsers); err != nil {
+		return nil, err
+	}
+	if b.AllowedUsers == nil {
+		b.AllowedUsers = []string{}
 	}
 	return &b, nil
 }
@@ -71,6 +80,9 @@ func (d *DB) SaveChatBridge(ctx context.Context, b *ChatBridge, resetOffset bool
 	if b.AllowedChats == nil {
 		b.AllowedChats = []string{}
 	}
+	if b.AllowedUsers == nil {
+		b.AllowedUsers = []string{}
+	}
 	cfg, err := sealSecret(colChatBridgeConfig, string(b.Config))
 	if err != nil {
 		return nil, err
@@ -79,25 +91,37 @@ func (d *DB) SaveChatBridge(ctx context.Context, b *ChatBridge, resetOffset bool
 	if err != nil {
 		return nil, err
 	}
-	row := d.QueryRowContext(ctx, `INSERT INTO chat_bridges(kind, enabled, config, allowed_chats)
-VALUES($1, $2, $3::jsonb, $4::jsonb)
+	users, err := json.Marshal(b.AllowedUsers)
+	if err != nil {
+		return nil, err
+	}
+	row := d.QueryRowContext(ctx, `INSERT INTO chat_bridges(kind, enabled, config, allowed_chats, allowed_users, share_text)
+VALUES($1, $2, $3::jsonb, $4::jsonb, $5::jsonb, $6)
 ON CONFLICT (kind) DO UPDATE SET
     enabled=EXCLUDED.enabled, config=EXCLUDED.config, allowed_chats=EXCLUDED.allowed_chats,
-    poll_offset=CASE WHEN $5 THEN 0 ELSE chat_bridges.poll_offset END,
+    allowed_users=EXCLUDED.allowed_users, share_text=EXCLUDED.share_text,
+    poll_offset=CASE WHEN $7 THEN 0 ELSE chat_bridges.poll_offset END,
     config_version=chat_bridges.config_version+1, updated_at=NOW()
-RETURNING `+chatBridgeCols, b.Kind, b.Enabled, cfg, string(allowed), resetOffset)
+RETURNING `+chatBridgeCols, b.Kind, b.Enabled, cfg, string(allowed), string(users), b.ShareText, resetOffset)
 	return scanChatBridge(row)
 }
 
-// SetChatBridgeOffset records the transport cursor for the configuration
-// version the poller read. It only moves forward, and it does nothing once
-// the configuration was saved again, so neither a slow writer nor a poller
-// of a replaced token can move the cursor of the current bot. It reports
-// whether the cursor was written.
 func (d *DB) SetChatBridgeTask(ctx context.Context, kind, chatID, chatType string, taskID int64) error {
 	_, err := d.ExecContext(ctx, `INSERT INTO chat_bridge_chats(kind, chat_id, task_id, chat_type) VALUES($1, $2, $3, $4)
 ON CONFLICT (kind, chat_id) DO UPDATE SET task_id=EXCLUDED.task_id, chat_type=EXCLUDED.chat_type, updated_at=NOW()`, kind, chatID, taskID, chatType)
 	return err
+}
+
+func (d *DB) ChatBridgeTask(ctx context.Context, kind, chatID string) (string, error) {
+	var id int64
+	err := d.QueryRowContext(ctx, `SELECT task_id FROM chat_bridge_chats WHERE kind=$1 AND chat_id=$2`, kind, chatID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return strconv.FormatInt(id, 10), nil
 }
 
 func (d *DB) SetChatBridgeOffset(ctx context.Context, kind string, version, offset int64) (bool, error) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +23,16 @@ type fakeBridgeTransport struct {
 	sent     map[string][]string
 	pollErr  error
 	identity int
+	// buttons are the messages sent with buttons, edits the edited texts by
+	// message id, toasts the answers to button presses.
+	buttons []fakeButtonMessage
+	edits   map[string]string
+	toasts  []string
+}
+
+type fakeButtonMessage struct {
+	chatID, messageID, text string
+	rows                    [][]chatbridge.Button
 }
 
 const fakeBridgeKind = "t-fake-bridge"
@@ -31,6 +42,7 @@ func (f *fakeBridgeTransport) Validate(map[string]any) error { return nil }
 func (f *fakeBridgeTransport) SecretKeys() []string          { return []string{"bot_token"} }
 func (f *fakeBridgeTransport) DestinationKeys() []string     { return nil }
 func (f *fakeBridgeTransport) ValidateChatID(string) error   { return nil }
+func (f *fakeBridgeTransport) ValidateUserID(string) error   { return nil }
 func (f *fakeBridgeTransport) Identity(context.Context, map[string]any) (chatbridge.Identity, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -55,6 +67,29 @@ func (f *fakeBridgeTransport) Send(_ context.Context, _ map[string]any, chatID, 
 		f.sent = map[string][]string{}
 	}
 	f.sent[chatID] = append(f.sent[chatID], text)
+	return nil
+}
+
+func (f *fakeBridgeTransport) SendButtons(_ context.Context, _ map[string]any, chatID, text string, rows [][]chatbridge.Button) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	id := strconv.Itoa(1000 + len(f.buttons))
+	f.buttons = append(f.buttons, fakeButtonMessage{chatID: chatID, messageID: id, text: text, rows: rows})
+	return id, nil
+}
+func (f *fakeBridgeTransport) EditText(_ context.Context, _ map[string]any, _, messageID, text string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.edits == nil {
+		f.edits = map[string]string{}
+	}
+	f.edits[messageID] = text
+	return nil
+}
+func (f *fakeBridgeTransport) AnswerCallback(_ context.Context, _ map[string]any, _, text string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.toasts = append(f.toasts, text)
 	return nil
 }
 
@@ -96,10 +131,10 @@ func TestChatBridgeRunnerStep(t *testing.T) {
 
 	now := time.Now()
 	fake.updates = []chatbridge.Update{
-		{ID: 10, ChatID: "100", UserID: "7", Text: "/whoami", Date: now},
-		{ID: 11, ChatID: "666", UserID: "9", Text: "/whoami", Date: now},
-		{ID: 12, ChatID: "666", UserID: "9", Text: "again", Date: now},
-		{ID: 13, ChatID: "100", UserID: "7", Text: "/whoami", Date: now.Add(-time.Hour)},
+		{ID: 10, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", Text: "/whoami", Date: now},
+		{ID: 11, ChatType: chatbridge.ChatTypePrivate, ChatID: "666", UserID: "9", Text: "/whoami", Date: now},
+		{ID: 12, ChatType: chatbridge.ChatTypePrivate, ChatID: "666", UserID: "9", Text: "again", Date: now},
+		{ID: 13, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", Text: "/whoami", Date: now.Add(-time.Hour)},
 	}
 	if wait := r.step(ctx, fakeBridgeKind); wait != 0 {
 		t.Fatalf("online step: wait %v, status %+v", wait, r.Status(fakeBridgeKind))
@@ -127,7 +162,7 @@ func TestChatBridgeRunnerStep(t *testing.T) {
 
 	// A save during a poll: the cursor write is refused for the old version
 	// and the batch is dropped, not acted on.
-	fake.updates = []chatbridge.Update{{ID: 20, ChatID: "100", UserID: "7", Text: "/whoami", Date: time.Now()}}
+	fake.updates = []chatbridge.Update{{ID: 20, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", Text: "/whoami", Date: time.Now()}}
 	fake.pollErr = nil
 	r.transport = func(kind string) (chatbridge.Transport, bool) {
 		return &saveDuringPoll{fakeBridgeTransport: fake, pg: pg, saved: saved}, true
@@ -147,8 +182,8 @@ func TestChatBridgeRunnerStep(t *testing.T) {
 	}
 	fake.sent = nil
 	fake.updates = []chatbridge.Update{
-		{ID: 30, ChatID: "100", UserID: "7", Text: "/whoami", Date: time.Now()},
-		{ID: 31, ChatID: "777", UserID: "8", Text: "/whoami", Date: time.Now()},
+		{ID: 30, ChatType: chatbridge.ChatTypePrivate, ChatID: "100", UserID: "7", Text: "/whoami", Date: time.Now()},
+		{ID: 31, ChatType: chatbridge.ChatTypePrivate, ChatID: "777", UserID: "8", Text: "/whoami", Date: time.Now()},
 	}
 	if wait := r.step(ctx, fakeBridgeKind); wait != 0 || r.Status(fakeBridgeKind).State != "online" {
 		t.Fatalf("empty allowlist: wait %v status %+v", wait, r.Status(fakeBridgeKind))
@@ -163,10 +198,25 @@ func TestChatBridgeRunnerStep(t *testing.T) {
 	// Saving the same bot's configuration keeps the refusal memory: a chat
 	// refused before the save is not refused a second time.
 	r.Reload(fakeBridgeKind)
-	fake.updates = []chatbridge.Update{{ID: 32, ChatID: "777", UserID: "8", Text: "hello?", Date: time.Now()}}
+	fake.updates = []chatbridge.Update{{ID: 32, ChatType: chatbridge.ChatTypePrivate, ChatID: "777", UserID: "8", Text: "hello?", Date: time.Now()}}
 	r.step(ctx, fakeBridgeKind)
 	if got := fake.sent["777"]; len(got) != 1 {
 		t.Fatalf("after a save, refused chat replies = %q, want no second refusal", got)
+	}
+
+	// An allowed group serves only allowed users; another member is refused
+	// by user ID.
+	if _, err := pg.SaveChatBridge(ctx, &db.ChatBridge{Kind: fakeBridgeKind, Enabled: true, Config: saved.Config, AllowedChats: []string{"-100"}, AllowedUsers: []string{"7"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	fake.sent = nil
+	fake.updates = []chatbridge.Update{
+		{ID: 40, ChatType: "supergroup", ChatID: "-100", UserID: "7", Text: "/whoami", Date: time.Now()},
+		{ID: 41, ChatType: "supergroup", ChatID: "-100", UserID: "9", Text: "/whoami", Date: time.Now()},
+	}
+	r.step(ctx, fakeBridgeKind)
+	if got := fake.sent["-100"]; len(got) != 2 || !strings.Contains(got[0], "Your user ID: 7") || !strings.Contains(got[1], "user ID 9") || strings.Contains(got[1], "Your user ID") {
+		t.Fatalf("group replies = %q, want the answer for user 7 and a refusal naming user 9", got)
 	}
 
 	// Disabling turns the bridge off.
@@ -229,6 +279,7 @@ func TestChatBridgeRunnerBackoff(t *testing.T) {
 }
 
 func TestChatBridgeAPI(t *testing.T) {
+	skipWithoutDSN(t)
 	s, _, request := trafficEvidenceServer(t)
 	pg := s.m.pg
 	ctx := context.Background()
@@ -255,6 +306,28 @@ func TestChatBridgeAPI(t *testing.T) {
 	w = request(http.MethodPut, "/api/chat-bridges/telegram", `{"allowed_chats":["@me"]}`)
 	if w.Code != 400 {
 		t.Fatalf("bad chat id = %d %s", w.Code, w.Body)
+	}
+	// Allowed users: normalized like chats, a malformed id is refused, and
+	// saving other fields keeps the list.
+	w = request(http.MethodPut, "/api/chat-bridges/telegram", `{"allowed_users":["7"," 7 ","8"]}`)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"allowed_users":["7","8"]`) {
+		t.Fatalf("allowed users = %d %s", w.Code, w.Body)
+	}
+	if w = request(http.MethodPut, "/api/chat-bridges/telegram", `{"allowed_users":["-100"]}`); w.Code != 400 {
+		t.Fatalf("a chat id as a user id = %d %s", w.Code, w.Body)
+	}
+	if w = request(http.MethodPut, "/api/chat-bridges/telegram", `{"enabled":true}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"allowed_users":["7","8"]`) {
+		t.Fatalf("allowed users kept = %d %s", w.Code, w.Body)
+	}
+	// Excerpts are off until turned on, and other saves keep the choice.
+	if !strings.Contains(w.Body.String(), `"share_text":false`) {
+		t.Fatalf("share_text default = %s", w.Body)
+	}
+	if w = request(http.MethodPut, "/api/chat-bridges/telegram", `{"share_text":true}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"share_text":true`) {
+		t.Fatalf("share_text on = %d %s", w.Code, w.Body)
+	}
+	if w = request(http.MethodPut, "/api/chat-bridges/telegram", `{"enabled":true}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"share_text":true`) {
+		t.Fatalf("share_text kept = %d %s", w.Code, w.Body)
 	}
 	// Unknown kind.
 	if w = request(http.MethodPut, "/api/chat-bridges/carrier-pigeon", `{}`); w.Code != 404 {

@@ -19,6 +19,8 @@ type Bridge = {
   enabled: boolean;
   config: Record<string, string>;
   allowed_chats: string[];
+  allowed_users?: string[];
+  share_text?: boolean;
   status?: { state?: string; last_error?: string };
 };
 
@@ -26,9 +28,11 @@ export default function ChatBridgePage() {
   const { t } = useTranslation();
   const [bridge, setBridge] = React.useState<Bridge | null>(null);
   const [enabled, setEnabled] = React.useState(false);
+  const [shareText, setShareText] = React.useState(false);
   const [token, setToken] = React.useState("");
   const [baseUrl, setBaseUrl] = React.useState("");
   const [allowed, setAllowed] = React.useState("");
+  const [allowedUsers, setAllowedUsers] = React.useState("");
   const [busy, setBusy] = React.useState(false);
 
   const load = React.useCallback(async () => {
@@ -36,8 +40,10 @@ export default function ChatBridgePage() {
     const telegram = rows.find((item) => item.kind === "telegram") ?? null;
     setBridge(telegram);
     setEnabled(Boolean(telegram?.enabled));
+    setShareText(Boolean(telegram?.share_text));
     setBaseUrl(telegram?.config?.base_url ?? "");
     setAllowed((telegram?.allowed_chats ?? []).join("\n"));
+    setAllowedUsers((telegram?.allowed_users ?? []).join("\n"));
     setToken("");
   }, []);
 
@@ -52,7 +58,12 @@ export default function ChatBridgePage() {
     if (baseUrl.trim()) config.base_url = baseUrl.trim();
     return {
       enabled,
+      share_text: shareText,
       allowed_chats: allowed
+        .split(/\n+/)
+        .map((line) => line.trim())
+        .filter(Boolean),
+      allowed_users: allowedUsers
         .split(/\n+/)
         .map((line) => line.trim())
         .filter(Boolean),
@@ -125,6 +136,23 @@ export default function ChatBridgePage() {
             <Label htmlFor="bridge-chats">{t("chatBridge.allowed")}</Label>
             <Textarea id="bridge-chats" value={allowed} onChange={(event) => setAllowed(event.target.value)} rows={4} />
             <p className="text-muted-foreground text-xs">{t("chatBridge.allowedHint")}</p>
+          </div>
+          <div className="grid gap-2">
+            <Label htmlFor="bridge-users">{t("chatBridge.allowedUsers")}</Label>
+            <Textarea
+              id="bridge-users"
+              value={allowedUsers}
+              onChange={(event) => setAllowedUsers(event.target.value)}
+              rows={3}
+            />
+            <p className="text-muted-foreground text-xs">{t("chatBridge.allowedUsersHint")}</p>
+          </div>
+          <div className="grid gap-1">
+            <div className="flex items-center justify-between gap-3">
+              <Label htmlFor="bridge-share-text">{t("chatBridge.shareText")}</Label>
+              <Switch id="bridge-share-text" checked={shareText} onCheckedChange={setShareText} />
+            </div>
+            <p className="text-muted-foreground text-xs">{t("chatBridge.shareTextHint")}</p>
           </div>
           <div className="flex gap-2">
             <Button type="button" onClick={() => void save()} disabled={busy}>

@@ -417,7 +417,11 @@ func NewRuntime(ctx context.Context, m *Manager, skillDir string, dataDir string
 			// Chat Bridge is a separate inbound poller. It does not share the
 			// enterprise notification pipeline and stays idle until a row is enabled.
 			s.chatBridges = newChatBridgeRunner(m.pg)
+			s.chatBridges.handlers = s.chatBridgeHandlers
 			go s.chatBridges.Run(s.ctx)
+			if m.interceptor != nil {
+				go s.runChatBridgeApprovals(s.ctx)
+			}
 		}
 	}
 	return s
@@ -5151,25 +5155,64 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	var reqActor *enterprise.Actor
+	if actor, hasActor := currentActor(r); hasActor {
+		reqActor = &actor
+	}
+	mode, reply, err := s.startTaskChat(t, taskChatTurn{
+		Message:      req.Message,
+		AgentMessage: agentMessage,
+		Attachments:  req.Attachments,
+		Seg:          req.Seg,
+		Actor:        reqActor,
+	})
+	if err != nil {
+		writeErr(w, 409, err.Error())
+		return
+	}
+	if mode == "llm" {
+		writeJSON(w, 202, map[string]any{"status": "accepted", "mode": "llm"})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"reply": reply, "mode": "rule"})
+}
+
+type taskChatTurn struct {
+	Message      string
+	AgentMessage string
+	Attachments  []chatAttachment
+	Seg          *int
+	Actor        *enterprise.Actor
+	Done         func(answer string, err error)
+}
+
+var (
+	errTaskChatDeleting = errors.New("任务正在删除，无法发送新消息")
+	errTaskChatBusy     = errors.New("主 Agent 正在处理上一条消息，请稍候")
+)
+
+func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, err error) {
+	agentMessage := turn.AgentMessage
+	if agentMessage == "" {
+		agentMessage = turn.Message
+	}
 	// Admission is serialized with deletion's chat cancellation. Mark every chat
 	// turn busy before its first activity/file write, including rule-mode turns.
 	// If deletion wins the race, the second barrier check rejects this request.
 	s.chatMu.Lock()
 	if s.engine.IsDeleting(t.ID) {
 		s.chatMu.Unlock()
-		writeErr(w, 409, "任务正在删除，无法发送新消息")
-		return
+		return "", "", errTaskChatDeleting
 	}
 	if s.chatBusy[t.ID] {
 		s.chatMu.Unlock()
-		writeErr(w, 409, "主 Agent 正在处理上一条消息，请稍候")
-		return
+		return "", "", errTaskChatBusy
 	}
 	ctx, cancel := context.WithCancelCause(s.ctx)
-	if actor, ok := currentActor(r); ok {
-		ctx = context.WithValue(ctx, actorKey{}, actor)
+	if turn.Actor != nil {
+		ctx = context.WithValue(ctx, actorKey{}, *turn.Actor)
 	}
-	ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: req.Message})
+	ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: turn.Message})
 	s.chatBusy[t.ID] = true
 	s.chatCancel[t.ID] = cancel
 	s.chatMu.Unlock()
@@ -5179,8 +5222,8 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	// mainagent row with it so this turn's transcript + activity land in that segment.
 	// Missing seg (older clients) falls back to the newest segment.
 	mainSeg := 0
-	if req.Seg != nil && *req.Seg >= 0 {
-		mainSeg = *req.Seg
+	if turn.Seg != nil && *turn.Seg >= 0 {
+		mainSeg = *turn.Seg
 	} else {
 		mainSeg, _ = t.Store.CurrentMainSeg()
 	}
@@ -5191,7 +5234,7 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 	// worker="mainagent" (the per-task activity table, replayed via SSE). With
 	// attachments, the activity's Detail carries {text, attachments} so the transcript
 	// renders attachment cards.
-	humanTurn := userActivityWithAttachments("mainagent", req.Message, req.Attachments)
+	humanTurn := userActivityWithAttachments("mainagent", turn.Message, turn.Attachments)
 	humanTurn.MainSeg = segPtr
 	s.engine.emitActivity(t, humanTurn)
 	var ma *agent.MainAgent
@@ -5205,8 +5248,13 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 		// steps + final answer stream back live via SSE (worker="mainagent"), so the
 		// handler returns immediately and the browser never needs to hold the request.
 		go func() {
+			var answer string
+			var turnErr error
 			defer func() {
 				s.finishTaskChat(t.ID, cancel)
+				if turn.Done != nil {
+					turn.Done(answer, turnErr)
+				}
 			}()
 			// emit every step (thinking/tool_use/tool_result/text/result) so the main
 			// agent session shows its work live, like worker/planner. The final answer
@@ -5220,21 +5268,25 @@ func (s *Server) chat(w http.ResponseWriter, r *http.Request) {
 			// 把上传附件的【绝对路径】清单拼进发给 agent 的消息,它据此用 Read/Bash 打开文件。
 			// taskDir = agent 的工作目录(CWD),与 chatUpload 落盘、ensureRunDir 一致。
 			taskDir := agent.EnsureRunDir(s.m.dir, maTaskID, 0)
-			agentMsg := composeAgentMessage(agentMessage, req.Attachments, taskDir)
+			agentMsg := composeAgentMessage(agentMessage, turn.Attachments, taskDir)
 			s.engine.BeginLLMCall(t.ID)
-			_, err := ma.Chat(ctx, maTaskID, mainSeg, s.m.Assets(), t.Store, t.Goal, agentMsg, emit, t.Notify, resume, t.NotifyGoal, t.NotifyHint)
+			out, chatErr := ma.Chat(ctx, maTaskID, mainSeg, s.m.Assets(), t.Store, t.Goal, agentMsg, emit, t.Notify, resume, t.NotifyGoal, t.NotifyHint)
 			s.engine.EndLLMCall(t.ID)
-			if err != nil && ctx.Err() == nil {
-				s.engine.emitActivity(t, db.Activity{Worker: "mainagent", Kind: "text", IsError: true, Summary: "（主 Agent 出错：" + err.Error() + "）", MainSeg: segPtr})
+			answer = out
+			turnErr = chatErr
+			if turnErr == nil && ctx.Err() != nil {
+				turnErr = context.Cause(ctx)
+			}
+			if chatErr != nil && ctx.Err() == nil {
+				s.engine.emitActivity(t, db.Activity{Worker: "mainagent", Kind: "text", IsError: true, Summary: "（主 Agent 出错：" + chatErr.Error() + "）", MainSeg: segPtr})
 			}
 		}()
-		writeJSON(w, 202, map[string]any{"status": "accepted", "mode": "llm"})
-		return
+		return "llm", "", nil
 	}
-	reply := s.fallbackChat(t, req.Message)
+	reply = s.fallbackChat(t, turn.Message)
 	s.engine.emitActivity(t, db.Activity{Worker: "mainagent", Kind: "text", Summary: reply, MainSeg: segPtr})
 	s.finishTaskChat(t.ID, cancel)
-	writeJSON(w, 200, map[string]any{"reply": reply, "mode": "rule"})
+	return "rule", reply, nil
 }
 
 func (s *Server) cancelTaskChat(taskID string, cause error) bool {

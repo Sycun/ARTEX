@@ -25,6 +25,8 @@ type chatBridgeDTO struct {
 	Enabled      bool             `json:"enabled"`
 	Config       map[string]any   `json:"config"`
 	AllowedChats []string         `json:"allowed_chats"`
+	AllowedUsers []string         `json:"allowed_users"`
+	ShareText    bool             `json:"share_text"`
 	SecretKeys   []string         `json:"secret_keys"`
 	Status       chatBridgeStatus `json:"status"`
 	UpdatedAt    *time.Time       `json:"updated_at,omitempty"`
@@ -34,6 +36,8 @@ type chatBridgeRequest struct {
 	Enabled      *bool          `json:"enabled"`
 	Config       map[string]any `json:"config"`
 	AllowedChats *[]string      `json:"allowed_chats"`
+	AllowedUsers *[]string      `json:"allowed_users"`
+	ShareText    *bool          `json:"share_text"`
 }
 
 func (s *Server) chatBridgeDTO(kind string, b *db.ChatBridge) chatBridgeDTO {
@@ -42,6 +46,7 @@ func (s *Server) chatBridgeDTO(kind string, b *db.ChatBridge) chatBridgeDTO {
 		Kind:         kind,
 		Config:       map[string]any{},
 		AllowedChats: []string{},
+		AllowedUsers: []string{},
 		SecretKeys:   tr.SecretKeys(),
 	}
 	if s.chatBridges != nil {
@@ -56,6 +61,8 @@ func (s *Server) chatBridgeDTO(kind string, b *db.ChatBridge) chatBridgeDTO {
 	out.Enabled = b.Enabled
 	out.Config = chatbridge.MaskConfig(kind, cfg)
 	out.AllowedChats = b.AllowedChats
+	out.AllowedUsers = b.AllowedUsers
+	out.ShareText = b.ShareText
 	updated := b.UpdatedAt
 	out.UpdatedAt = &updated
 	return out
@@ -132,12 +139,12 @@ func (s *Server) chatBridgeSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	storedCfg := map[string]any{}
-	allowed := []string{}
-	enabled := false
+	allowed, users := []string{}, []string{}
+	enabled, share := false, false
 	if stored != nil {
 		_ = json.Unmarshal(stored.Config, &storedCfg)
-		allowed = stored.AllowedChats
-		enabled = stored.Enabled
+		allowed, users = stored.AllowedChats, stored.AllowedUsers
+		enabled, share = stored.Enabled, stored.ShareText
 	}
 
 	cfg := storedCfg
@@ -155,8 +162,18 @@ func (s *Server) chatBridgeSave(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.AllowedUsers != nil {
+		users, err = chatbridge.NormalizeAllowedUsers(tr, *req.AllowedUsers)
+		if err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
 	if req.Enabled != nil {
 		enabled = *req.Enabled
+	}
+	if req.ShareText != nil {
+		share = *req.ShareText
 	}
 	// A disabled bridge may hold a partial configuration (the form is saved
 	// before the token is at hand); an enabled one must be complete.
@@ -174,7 +191,7 @@ func (s *Server) chatBridgeSave(w http.ResponseWriter, r *http.Request) {
 	}
 	// Update ids are per bot: a new token makes the old cursor meaningless,
 	// so it is cleared in the same statement that stores the token.
-	saved, err := pg.SaveChatBridge(r.Context(), &db.ChatBridge{Kind: kind, Enabled: enabled, Config: raw, AllowedChats: allowed}, secretsChanged(tr, storedCfg, cfg))
+	saved, err := pg.SaveChatBridge(r.Context(), &db.ChatBridge{Kind: kind, Enabled: enabled, Config: raw, AllowedChats: allowed, AllowedUsers: users, ShareText: share}, secretsChanged(tr, storedCfg, cfg))
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return

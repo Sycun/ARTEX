@@ -68,6 +68,16 @@ export const phase4Messages = {
     "每行一个数字。空列表不响应任何会话，只回传 Chat ID。",
     "One number per line. An empty list serves no chat and only reports the chat ID.",
   ],
+  "chatBridge.allowedUsers": ["群组内允许的 User ID", "Allowed group user IDs"],
+  "chatBridge.allowedUsersHint": [
+    "每行一个正整数。群聊与超级群仅响应此列表中的用户命令或远程审批按钮（发送 /whoami 可查看你的 User ID）。",
+    "One positive integer per line. Group and supergroup chats only accept commands or approval buttons from these user IDs (send /whoami to read yours).",
+  ],
+  "chatBridge.shareText": ["转发自由文本摘录", "Share free-form text excerpts"],
+  "chatBridge.shareTextHint": [
+    "默认关闭。开启后会将脱敏后的主 Agent 回复与审批请求摘要发往聊天应用；关闭时仅发送状态与链接。",
+    "Off by default. When enabled, sanitized main-agent replies and approval excerpts are sent to the chat app; when off, only statuses and links are sent.",
+  ],
   "chatBridge.save": ["保存", "Save"],
   "chatBridge.test": ["测试连接", "Test connection"],
   "chatBridge.saved": ["Chat Bridge 已保存", "Chat Bridge saved"],

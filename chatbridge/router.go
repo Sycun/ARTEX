@@ -21,14 +21,40 @@ const MaxUpdateAge = 2 * time.Minute
 // maxRefusedChats bounds the memory of chats that were already refused once.
 const maxRefusedChats = 1024
 
+// Access is who may use a bridge.
+type Access struct {
+	// Chats are the allowed chat ids. Only these chats are served.
+	Chats []string
+	// Users are the allowed sender ids inside a shared (group) chat. A group
+	// is served only for these senders, so joining an allowed group grants
+	// nothing by itself. A private chat is its own user and needs no entry.
+	Users []string
+}
+
 // Request is one authorized message handed to a command.
 type Request struct {
 	Kind     string // transport kind
 	ChatID   string
+	ChatType string // ChatTypePrivate or the transport's label for a shared chat
 	UserID   string
 	UserName string
 	Command  string // lower-case command name without the slash; "" for plain text
-	Args     string // text after the command, or the whole text when Command is ""
+	Args     string // text after the command, the whole text when Command is "", or the data of a pressed button
+	// MessageID is the message carrying the pressed button, for a button
+	// press only.
+	MessageID string
+}
+
+// CallbackFunc handles a press on one of the bot's buttons.
+type CallbackFunc func(ctx context.Context, req Request) CallbackReply
+
+// CallbackReply is the answer to a button press.
+type CallbackReply struct {
+	// Toast is a short notice shown to the user who pressed ("" = none).
+	Toast string
+	// Edit, when set, replaces the text of the message with the buttons and
+	// removes them.
+	Edit string
 }
 
 // CommandFunc handles one command and returns the reply text. An empty reply
@@ -49,8 +75,8 @@ type Decision int
 const (
 	DecisionIgnored Decision = iota // no text, a bot sender, or a command for another bot
 	DecisionStale                   // older than MaxUpdateAge
-	DecisionRefused                 // unknown chat, refusal sent
-	DecisionMuted                   // unknown chat, already refused once
+	DecisionRefused                 // unknown chat or group sender, refusal sent
+	DecisionMuted                   // unknown chat or group sender, already refused once
 	DecisionHandled                 // allowed chat, a command or text handler ran
 )
 
@@ -81,6 +107,9 @@ type Router struct {
 	// Text handles a message that is not a command. Nil replies with a hint to
 	// use /help.
 	Text CommandFunc
+	// Callback handles button presses. Nil answers every press with a notice
+	// that the button no longer works.
+	Callback CallbackFunc
 	// Now is the clock; nil uses time.Now.
 	Now func() time.Time
 
@@ -88,9 +117,9 @@ type Router struct {
 	refused map[string]bool
 }
 
-// Route decides what to do with an update from an allowed or unknown chat and
-// returns the reply to send (possibly empty).
-func (r *Router) Route(ctx context.Context, kind string, allowed []string, u Update) (Decision, string) {
+// Route decides what to do with an update and returns the reply to send
+// (possibly empty).
+func (r *Router) Route(ctx context.Context, kind string, acc Access, u Update) (Decision, string) {
 	if u.FromBot || strings.TrimSpace(u.Text) == "" {
 		return DecisionIgnored, ""
 	}
@@ -101,15 +130,23 @@ func (r *Router) Route(ctx context.Context, kind string, allowed []string, u Upd
 	if !u.Date.IsZero() && now().Sub(u.Date) > MaxUpdateAge {
 		return DecisionStale, ""
 	}
-	if !contains(allowed, u.ChatID) {
-		return r.refuse(u.ChatID)
+	if !contains(acc.Chats, u.ChatID) {
+		return r.refuse(u.ChatID, "This chat is not allowed to use this ARTEX bot. If it is yours, add chat ID "+u.ChatID+" to the allowlist in ARTEX (System → Chat bot).")
+	}
+	if u.ChatType != ChatTypePrivate && (u.UserID == "" || !contains(acc.Users, u.UserID)) {
+		// The chat is allowed but it is shared: serve only listed senders.
+		// Anonymous group admins and channel posts carry no user to check.
+		if u.UserID == "" {
+			return DecisionIgnored, ""
+		}
+		return r.refuse(u.ChatID+"/"+u.UserID, "You are not allowed to use this ARTEX bot in this group. If you should be, add user ID "+u.UserID+" to the allowed users in ARTEX (System → Chat bot).")
 	}
 
 	name, args, forOther := parseCommand(u.Text, r.BotUserName)
 	if forOther {
 		return DecisionIgnored, ""
 	}
-	req := Request{Kind: kind, ChatID: u.ChatID, UserID: u.UserID, UserName: u.UserName, Command: name, Args: args}
+	req := Request{Kind: kind, ChatID: u.ChatID, ChatType: u.ChatType, UserID: u.UserID, UserName: u.UserName, Command: name, Args: args}
 	if name == "" {
 		if r.Text == nil {
 			return DecisionHandled, "Send /help to see what this bot can do."
@@ -127,17 +164,40 @@ func (r *Router) Route(ctx context.Context, kind string, allowed []string, u Upd
 	return DecisionHandled, fmt.Sprintf("Unknown command /%s. Send /help to see the commands.", name)
 }
 
-// refuse answers an unknown chat once per process and then stays silent, so a
-// stranger who found the bot cannot use it to make it talk. The chat id is in
-// the refusal so the operator can add it to the allowlist when the chat is
-// their own; it is the chat's own identifier and reveals nothing else.
-func (r *Router) refuse(chatID string) (Decision, string) {
+// RouteCallback applies the access rules of Route to a button press and
+// picks the handler. A refused press gets a notice for the user who pressed,
+// not a chat message, so there is nothing to remember or mute. Presses have
+// no age limit of their own: the handler decides whether a button still
+// works.
+func (r *Router) RouteCallback(ctx context.Context, kind string, acc Access, u Update) (Decision, CallbackReply) {
+	if u.FromBot || u.CallbackID == "" {
+		return DecisionIgnored, CallbackReply{}
+	}
+	if !contains(acc.Chats, u.ChatID) {
+		return DecisionRefused, CallbackReply{Toast: "This chat is not allowed to use this ARTEX bot."}
+	}
+	if u.ChatType != ChatTypePrivate && (u.UserID == "" || !contains(acc.Users, u.UserID)) {
+		return DecisionRefused, CallbackReply{Toast: "You are not allowed to use this ARTEX bot in this group. Your user ID is " + u.UserID + "."}
+	}
+	if r.Callback == nil {
+		return DecisionIgnored, CallbackReply{Toast: "This button no longer works."}
+	}
+	req := Request{Kind: kind, ChatID: u.ChatID, ChatType: u.ChatType, UserID: u.UserID, UserName: u.UserName, Args: u.CallbackData, MessageID: u.MessageID}
+	return DecisionHandled, r.Callback(ctx, req)
+}
+
+// refuse answers an unknown chat, or an unknown sender in an allowed group,
+// once and then stays silent, so a stranger who found the bot cannot use it to
+// make it talk. The refusal names the id to allowlist, so the operator can add
+// it when the chat or account is their own; it is the asker's own identifier
+// and reveals nothing else. key is the chat id, or chat/user for a sender.
+func (r *Router) refuse(key, text string) (Decision, string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.refused == nil {
 		r.refused = map[string]bool{}
 	}
-	if r.refused[chatID] {
+	if r.refused[key] {
 		return DecisionMuted, ""
 	}
 	if len(r.refused) >= maxRefusedChats {
@@ -147,8 +207,8 @@ func (r *Router) refuse(chatID string) (Decision, string) {
 		// refused before the reset can get one more refusal.
 		clear(r.refused)
 	}
-	r.refused[chatID] = true
-	return DecisionRefused, "This chat is not allowed to use this ARTEX bot. If it is yours, add chat ID " + chatID + " to the allowlist in ARTEX (System → Chat bot)."
+	r.refused[key] = true
+	return DecisionRefused, text
 }
 
 // KeepRefusals carries the refusal memory of a previous router over, so

@@ -1319,11 +1319,21 @@ export const api = {
         enabled: boolean;
         config: Record<string, string>;
         allowed_chats: string[];
+        allowed_users?: string[];
+        share_text?: boolean;
         status?: { state?: string; last_error?: string };
       }>
     >("/chat-bridges"),
-  saveChatBridge: (kind: string, body: { enabled: boolean; config: Record<string, string>; allowed_chats: string[] }) =>
-    put(`/chat-bridges/${kind}`, body),
+  saveChatBridge: (
+    kind: string,
+    body: {
+      enabled: boolean;
+      config: Record<string, string>;
+      allowed_chats: string[];
+      allowed_users?: string[];
+      share_text?: boolean;
+    },
+  ) => put(`/chat-bridges/${kind}`, body),
   testChatBridge: (kind: string) => post(`/chat-bridges/${kind}/test`, {}),
 
   // ---- MCP 服务端（ARTEX 对外暴露的 /mcp）：开关、访问令牌、调用审计 ----
