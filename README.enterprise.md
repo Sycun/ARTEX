@@ -146,6 +146,9 @@ export ARTEX_TRAFFIC_STORE=pg
 | `--worker-concurrency` | `ARTEX_WORKER_CONCURRENCY` | `4` | 单 Worker 最大并发作业数 |
 | `--exec-uid` / `--exec-gid` | — | `10001` / `10001` | Linux root 启动时 Agent 子进程降权目标 UID/GID（`--exec-uid=-1` 显式关闭降权） |
 | `--dev-insecure-no-isolation` | — | `false` | 仅限开发排障：允许 Linux root 在隔离自检失败时降级启动 |
+| `--shared-browser` | `ARTEX_SHARED_BROWSER` | `false` | 启用宿主机共享 Chromium 实例与控制台 `/function/browser` 实时画面协同 |
+| `--shared-browser-port` | — | `9222` | 共享浏览器 CDP 监听端口 |
+| `--shared-browser-display` | `ARTEX_SHARED_BROWSER_DISPLAY` | 空（Headless） | 可选 Linux Xvfb `DISPLAY`（有头调试时指定） |
 
 ### 核心环境变量
 
@@ -206,16 +209,18 @@ export ARTEX_TRAFFIC_STORE=pg
 
 ---
 
-## R3 融合特性
+## R3 与 RuoJi 全量融合特性
 
-* **Planner 双账本**：假设与利用能力记在 `exploration_nodes.payload.subtype`（`hypothesis` / `capability`），不新增表，也不改 `activity`、`ent_audit`、`llm_records` 的按月分区。
+* **Planner 双账本与收敛门控**：假设与利用能力记在 `exploration_nodes.payload.subtype`（`hypothesis` / `capability`），支持任务发现预算（Discovery Gate）、运行中延长预算（`/extend`）与目标重定（`POST /api/tasks/{id}/retarget`，企业模式复用项目写权限校验），不新增表，也不改 `activity`、`ent_audit`、`llm_records` 的按月分区。
 * **按主机变更租约**：`intercept` 的 mutation lease 只存在于当前进程。`--mode=worker` 的各节点不共享这把租约，避免跨进程互相等待。
-* **任务重定目标**：`POST /api/tasks/{id}/retarget` 在企业模式下走与其它任务写接口相同的项目写权限。
-* **共享浏览器**：默认关闭，需 `-shared-browser` 或 `ARTEX_SHARED_BROWSER=true`。企业模式下按任务所属项目校验写权限；未指定任务时仅平台管理员可启动。
-* **Chat Bridge**：配置与启用仍仅平台管理员可用，并与 `notify/enterprise.go` 隔离。`share_text` 默认关闭；一次性审批行在 `chat_bridge_approvals`。
-* **只读任务审阅**：主 Agent 工具 `get_task_review` 只读分页复盘，不改任务状态。
-* **S3 Multipart**：`storage.S3Store` 在对象超过 16MiB 时改用分片上传，失败或取消会 Abort 残留分片。远端归档继续走这一套 `BlobStore`。
-* **内嵌前端缓存**：`/_next/static/*` 使用长期 immutable 缓存，HTML 壳使用 `no-cache`，并保留企业动态路由壳与全站安全响应头。可协商 gzip。
+* **共享浏览器（按项目 RBAC 隔离）**：默认关闭，需 `--shared-browser` 或 `ARTEX_SHARED_BROWSER=true`。企业模式下 `task-<N>` 作用域严格按任务所属项目校验读写权限（SSE 帧流实时重检作用域切换），非任务作用域（`operator`）仅平台管理员可查看与接管。
+* **Chat Bridge 远程审批与任务指令**：配置与启用仅平台管理员可用，网络拨号与 `notify/enterprise.go` 彻底隔离。`share_text` 默认关闭；支持基于 `chat_bridge_approvals` 的 Telegram 内联按钮一次性原子远程放行/拒绝，以及 `/tasks`、`/status`、`/pause`、`/resume`、`/stop`、`/say` 任务协同指令。
+* **只读任务复盘工具**：主 Agent 工具 `get_task_review` 支持只读分页审阅任务产出与轨迹，企业模式下缺省身份严格拒绝放行（Fail-closed），并在独立会话与任务对话后台轮次中透传操作者身份。
+* **代理故障合并探测与自动恢复（RuoJi PR #159 / #65）**：结构化识别代理不可达错误，`singleflight` + 3s TTL 合并探测并设 60s 暂停冷却，代理暂停期间保持 MainAgent 对话可用；任务环境变量中的特殊字符口令脱敏更严密。
+* **Claude 兼容层、安全拒答回退与英文输出同步（RuoJi PR #164 / #174 / #205）**：新增 `agent/claude_compat.go` 与 `llmrec.WireAdjuster`（不影响 `bedrock-gateway`），支持模型安全拒答自动降级备用模型；英文界面（`X-Artex-Locale: en`）创建任务或自动生成会话标题时自动同步英文输出，同时保持 Worker Prompt Cache 静态前缀不断裂。
+* **单漏洞 Markdown 导出与全量分页（RuoJi PR #127 / #104）**：漏洞详情页支持一键导出含 Mermaid 溯源图、概览、流量证据与完整报告的 Markdown 文件；仪表盘、任务漏洞列表与缺失技能统计升级为无截断服务端分页并完整遵循企业项目隔离与证据脱敏。
+* **S3 单遍流式分片上传与内嵌前端缓存优化**：`storage.S3Store` 在对象超过 16MiB 时单遍流式分片上传（不再双读临时文件），失败或取消自动 Abort 残留分片；`embedui` 静态资源对 `/_next/static/*` 下发长期 `immutable` 缓存、HTML 壳使用 `no-cache`，支持 `Accept-Encoding` 权重协商 gzip、`HEAD` 空包体与企业动态路由壳兜底。
+* **前端历史导航与交互增强**：全站 Tab、会话选区、工作区目录与流量/命令/LLM 记录抽屉全面接入 URL 查询参数历史栈（前进/后退/刷新精确还原），新增自定义 OpenAI 兼容接口预设、服务资产 `httpHref` 协议白名单校验、Bash 退出码 `127` 诊断提示与 `Neon` 主题预设。
 
 ---
 
