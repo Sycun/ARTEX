@@ -31,6 +31,7 @@ function client(response) {
       if (id === "@/lib/auth") return auth;
       if (id === "@/lib/mock/enabled") return { MOCK: false };
       if (id === "@/lib/mock/handler") return { mockHandle: () => assert.fail("unexpected mock request") };
+      if (id === "@/lib/sse") return { SSEStream: class SSEStream {} };
       throw new Error(`Unexpected runtime import: ${id}`);
     },
     fetch: async () => response,

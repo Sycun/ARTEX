@@ -25,6 +25,7 @@ function client(mock, payload) {
       if (id === "@/lib/auth") return { auth: { getToken: () => null, hasEnterpriseSession: () => false } };
       if (id === "@/lib/mock/enabled") return { MOCK: mock };
       if (id === "@/lib/mock/handler") return { mockHandle };
+      if (id === "@/lib/sse") return { SSEStream: class SSEStream {} };
       throw new Error(`Unexpected runtime import: ${id}`);
     },
     fetch: async () => {

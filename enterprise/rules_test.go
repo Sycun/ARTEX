@@ -216,6 +216,9 @@ func testService(t *testing.T) *Service {
 	dsn := "postgres://artex@127.0.0.1:55432/artex_enterprise_test?sslmode=disable"
 	store, err := db.Open(dsn)
 	if err != nil {
+		if strings.Contains(err.Error(), "connection refused") || strings.Contains(err.Error(), "failed to connect") {
+			t.Skipf("postgres unavailable: %v", err)
+		}
 		t.Fatalf("open test database: %v", err)
 	}
 	t.Cleanup(func() { store.Close() })

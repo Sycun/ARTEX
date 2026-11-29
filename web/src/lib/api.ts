@@ -4,10 +4,10 @@
 // are passed through and formatted at the call site.
 
 import { auth } from "@/lib/auth";
-import { SSEStream } from "@/lib/sse";
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle, mockTaskFileURL } from "@/lib/mock/handler";
+import { SSEStream } from "@/lib/sse";
 import type {
   ActiveFindingRetest,
   Activity,
@@ -88,6 +88,9 @@ import type {
   SessionTokenUsage,
   Settings,
   Severity,
+  SharedBrowserAction,
+  SharedBrowserInput,
+  SharedBrowserStatus,
   SkillCall,
   SkillItem,
   SSProject,
@@ -137,9 +140,6 @@ import type {
   UsageStats,
   WorkspaceFile,
   WorkspaceListing,
-  SharedBrowserAction,
-  SharedBrowserInput,
-  SharedBrowserStatus,
 } from "@/lib/types";
 
 /**
@@ -163,7 +163,7 @@ export function downloadFilename(contentDisposition: string, fallback: string): 
 const getToken = auth.getToken;
 
 let basicAuthReloading = false;
-let basicAuthProbe: Promise<void> | null = null;
+const basicAuthProbe: Promise<void> | null = null;
 
 // Renew the outer gate through a page navigation, where the browser can send
 // Basic credentials without replacing an API request's Bearer authorization.
@@ -330,11 +330,15 @@ export function sseUrl(path: string): string {
 }
 
 export function openSSE(path: string): SSEStream {
-  return new SSEStream(sseUrl(path), () => auth.getToken(), () => {
-    if (auth.hasEnterpriseSession()) auth.clearStoredToken();
-    else auth.clearToken();
-    window.location.href = "/login";
-  });
+  return new SSEStream(
+    sseUrl(path),
+    () => auth.getToken(),
+    () => {
+      if (auth.hasEnterpriseSession()) auth.clearStoredToken();
+      else auth.clearToken();
+      window.location.href = "/login";
+    },
+  );
 }
 
 const get = <T>(p: string) => http<T>(p);
@@ -1258,8 +1262,7 @@ export const api = {
     return { exported, matched, truncated, truncatedReason };
   },
   trafficHooks: () => get<TamperHooksListResp>("/traffic/hooks"),
-  createTrafficHook: (body: TamperHookInput) =>
-    post<TamperHook>("/traffic/hooks", { ...body, enabled: false }),
+  createTrafficHook: (body: TamperHookInput) => post<TamperHook>("/traffic/hooks", { ...body, enabled: false }),
   updateTrafficHook: (id: number, body: TamperHookInput) => put<TamperHook>(`/traffic/hooks/${id}`, body),
   deleteTrafficHook: (id: number) => del<{ deleted: boolean }>(`/traffic/hooks/${id}`),
   toggleTrafficHook: (id: number, enabled: boolean) => post<TamperHook>(`/traffic/hooks/${id}/toggle`, { enabled }),
@@ -1304,9 +1307,10 @@ export const api = {
     put<{ enabled: boolean; username: string; password_set: boolean }>("/settings/basic-auth", settings),
   setSettings: (patch: Partial<Settings>) => put<Settings>(`/settings`, patch),
   noiseStatus: () =>
-    get<{ profile: "off" | "quiet" | "balanced" | "aggressive"; hosts: Array<{ host: string; rpm?: number; inflight?: number }> }>(
-      "/settings/noise",
-    ),
+    get<{
+      profile: "off" | "quiet" | "balanced" | "aggressive";
+      hosts: Array<{ host: string; rpm?: number; inflight?: number }>;
+    }>("/settings/noise"),
   chatBridges: () =>
     get<
       Array<{
@@ -1318,10 +1322,8 @@ export const api = {
         status?: { state?: string; last_error?: string };
       }>
     >("/chat-bridges"),
-  saveChatBridge: (
-    kind: string,
-    body: { enabled: boolean; config: Record<string, string>; allowed_chats: string[] },
-  ) => put(`/chat-bridges/${kind}`, body),
+  saveChatBridge: (kind: string, body: { enabled: boolean; config: Record<string, string>; allowed_chats: string[] }) =>
+    put(`/chat-bridges/${kind}`, body),
   testChatBridge: (kind: string) => post(`/chat-bridges/${kind}/test`, {}),
 
   // ---- MCP 服务端（ARTEX 对外暴露的 /mcp）：开关、访问令牌、调用审计 ----
