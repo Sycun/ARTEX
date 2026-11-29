@@ -86,22 +86,29 @@ func (s *S3Store) PutReader(ctx context.Context, key string, data io.ReadSeeker)
 	if err != nil {
 		return err
 	}
-	hash := sha256.New()
-	size, err := io.Copy(hash, contextReader{ctx, data})
+	end, err := data.Seek(0, io.SeekEnd)
 	if err != nil {
 		return err
 	}
 	if _, err := data.Seek(offset, io.SeekStart); err != nil {
 		return err
 	}
+	size := end - offset
+	if size < 0 {
+		size = 0
+	}
 	if size > s.partThreshold() {
 		return s.putMultipart(ctx, key, io.LimitReader(data, size), size)
 	}
-	ctx, cancel := context.WithTimeout(ctx, s3RequestTimeout)
-	defer cancel()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, io.LimitReader(contextReader{ctx, data}, size)); err != nil {
+		return err
+	}
 	if _, err := data.Seek(offset, io.SeekStart); err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, s3RequestTimeout)
+	defer cancel()
 	// Keep ownership of the seekable source with the caller.
 	return s.put(ctx, key, io.LimitReader(data, size), size, fmt.Sprintf("%x", hash.Sum(nil)))
 }

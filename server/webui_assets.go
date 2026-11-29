@@ -6,6 +6,7 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 )
 
@@ -20,8 +21,45 @@ func setStaticCacheHeaders(w http.ResponseWriter, name string) {
 	}
 }
 
+func acceptsGzip(header string) bool {
+	var gzipQ *float64
+	var starQ *float64
+	for _, part := range strings.Split(header, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		segments := strings.Split(part, ";")
+		coding := strings.ToLower(strings.TrimSpace(segments[0]))
+		q := 1.0
+		for _, seg := range segments[1:] {
+			seg = strings.TrimSpace(seg)
+			if strings.HasPrefix(strings.ToLower(seg), "q=") {
+				if parsed, err := strconv.ParseFloat(strings.TrimSpace(seg[2:]), 64); err == nil {
+					q = parsed
+				}
+			}
+		}
+		switch coding {
+		case "gzip":
+			val := q
+			gzipQ = &val
+		case "*":
+			val := q
+			starQ = &val
+		}
+	}
+	if gzipQ != nil {
+		return *gzipQ > 0
+	}
+	if starQ != nil {
+		return *starQ > 0
+	}
+	return false
+}
+
 func staticGzipAllowed(name string, body []byte, r *http.Request) bool {
-	if len(body) < staticGzipMinBytes || !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+	if len(body) < staticGzipMinBytes || !acceptsGzip(r.Header.Get("Accept-Encoding")) {
 		return false
 	}
 	switch strings.ToLower(path.Ext(name)) {
@@ -32,12 +70,42 @@ func staticGzipAllowed(name string, body []byte, r *http.Request) bool {
 	}
 }
 
+func staticContentType(name string) string {
+	ext := strings.ToLower(path.Ext(name))
+	switch ext {
+	case ".html":
+		return "text/html; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".js", ".mjs":
+		return "application/javascript; charset=utf-8"
+	case ".json":
+		return "application/json; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".ico":
+		return "image/x-icon"
+	case ".webp":
+		return "image/webp"
+	case ".woff2":
+		return "font/woff2"
+	case ".wasm":
+		return "application/wasm"
+	}
+	return mime.TypeByExtension(ext)
+}
+
 func writeStaticBody(w http.ResponseWriter, r *http.Request, name string, body []byte) {
 	setStaticCacheHeaders(w, name)
-	if ctype := mime.TypeByExtension(path.Ext(name)); ctype != "" {
+	if ctype := staticContentType(name); ctype != "" {
 		w.Header().Set("Content-Type", ctype)
 	}
+	w.Header().Add("Vary", "Accept-Encoding")
 	if !staticGzipAllowed(name, body, r) {
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		if r.Method == http.MethodHead {
+			return
+		}
 		_, _ = w.Write(body)
 		return
 	}
@@ -45,14 +113,25 @@ func writeStaticBody(w http.ResponseWriter, r *http.Request, name string, body [
 	zw := gzip.NewWriter(&buf)
 	if _, err := zw.Write(body); err != nil {
 		_ = zw.Close()
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		if r.Method == http.MethodHead {
+			return
+		}
 		_, _ = w.Write(body)
 		return
 	}
 	if err := zw.Close(); err != nil {
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+		if r.Method == http.MethodHead {
+			return
+		}
 		_, _ = w.Write(body)
 		return
 	}
 	w.Header().Set("Content-Encoding", "gzip")
-	w.Header().Add("Vary", "Accept-Encoding")
+	w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
+	if r.Method == http.MethodHead {
+		return
+	}
 	_, _ = w.Write(buf.Bytes())
 }

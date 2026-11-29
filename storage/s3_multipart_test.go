@@ -113,6 +113,42 @@ func TestS3MultipartAbortsWhenContextCanceled(t *testing.T) {
 	}
 }
 
+type countingReadSeeker struct {
+	*bytes.Reader
+	bytesRead int64
+}
+
+func (c *countingReadSeeker) Read(p []byte) (int, error) {
+	n, err := c.Reader.Read(p)
+	c.bytesRead += int64(n)
+	return n, err
+}
+
+func TestS3PutReaderMultipartSinglePass(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Query().Has("uploads") {
+			_, _ = w.Write([]byte(`<InitiateMultipartUploadResult><UploadId>up-single</UploadId></InitiateMultipartUploadResult>`))
+			return
+		}
+		if r.Method == http.MethodPut {
+			w.Header().Set("ETag", `"etag"`)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	store := testS3(t, srv.URL)
+	store.multipartThreshold = 4
+	store.multipartPartSize = 4
+	payload := bytes.Repeat([]byte("x"), 10)
+	src := &countingReadSeeker{Reader: bytes.NewReader(payload)}
+	if err := store.PutReader(context.Background(), "single-pass.bin", src); err != nil {
+		t.Fatal(err)
+	}
+	if src.bytesRead != int64(len(payload)) {
+		t.Fatalf("expected single read pass of %d bytes, got %d", len(payload), src.bytesRead)
+	}
+}
+
 func testS3(t *testing.T, endpoint string) *S3Store {
 	t.Helper()
 	store, err := NewS3Store(S3Config{Endpoint: endpoint, Bucket: "bucket", Region: "us-east-1", AccessKey: "AKIA", SecretKey: "secret"})

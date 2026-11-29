@@ -15,6 +15,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/enterprise"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sidequestion"
 	"github.com/Autumn-27/norma/llm"
@@ -526,7 +527,11 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	// conv-<id>/), matching chatUpload's landing dir and agent/chat.go's sessionWorkDir
 	// — busyKey == convBusyKey(c.ID) == "conv-<id>" == that session id.
 	baseDir := agent.EnsureSessionDir(s.m.dir, busyKey)
-	s.runConversation(c, composeAgentMessage(agentMessage, req.Attachments, baseDir), busyKey, msg)
+	var reqActor *enterprise.Actor
+	if actor, ok := currentActor(r); ok {
+		reqActor = &actor
+	}
+	s.runConversationWithActor(c, composeAgentMessage(agentMessage, req.Attachments, baseDir), busyKey, reqActor, msg)
 	writeJSON(w, 202, map[string]any{"status": "accepted"})
 }
 
@@ -545,7 +550,14 @@ func autoTitleIsUsable(generated string) bool {
 // conversation_activities. Shared by the chat HTTP handler and the P3 scheduler.
 // busyKey clears when the run ends (best-effort in-flight marker).
 func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMessage ...string) {
+	s.runConversationWithActor(c, msg, busyKey, nil, userMessage...)
+}
+
+func (s *Server) runConversationWithActor(c *db.Conversation, msg, busyKey string, actor *enterprise.Actor, userMessage ...string) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
+	if actor != nil {
+		ctx = context.WithValue(ctx, actorKey{}, *actor)
+	}
 	// Only the human-message handler supplies this field, before adding the
 	// attachment manifest. Scheduler/retest prompts must not be labelled as users.
 	if len(userMessage) == 1 {

@@ -45,7 +45,9 @@ func (s *Server) webuiHandler() http.Handler {
 		if shell := dynamicExportShell(p); shell != "" && serveFileIfExists(w, r, root, shell) {
 			return
 		}
-		http.ServeFileFS(w, r, root, "index.html")
+		if !serveFileIfExists(w, r, root, "index.html") {
+			http.NotFound(w, r)
+		}
 	})
 }
 

@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Autumn-27/artex/enterprise"
 )
 
 // Shared browser API (Function → Browser in the web UI).
@@ -28,12 +31,65 @@ func (s *Server) registerSharedBrowserRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/browser/input", s.browserInput)
 }
 
-func (s *Server) browserStatus(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) canAccessBrowserScope(ctx context.Context, actor enterprise.Actor, scope string) error {
+	if strings.HasPrefix(scope, "task-") {
+		taskID, err := strconv.ParseInt(strings.TrimPrefix(scope, "task-"), 10, 64)
+		if err != nil || taskID <= 0 || s.ent == nil {
+			return &enterprise.Fail{Status: http.StatusForbidden, Code: "forbidden", Message: "无权访问或控制当前项目的共享浏览器会话"}
+		}
+		_, err = s.ent.TaskAccess(ctx, actor, taskID, true)
+		return err
+	}
+	if !actor.Platform() {
+		return &enterprise.Fail{Status: http.StatusForbidden, Code: "forbidden", Message: "无权访问或控制当前项目的共享浏览器会话"}
+	}
+	return nil
+}
+
+func (s *Server) requireActiveBrowserAccess(w http.ResponseWriter, r *http.Request) bool {
+	if !s.entMode {
+		return true
+	}
+	actor, ok := currentActor(r)
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "未授权")
+		return false
+	}
+	st := s.browser.Status()
+	if !st.Running || st.ProfileScope == "" {
+		writeErr(w, http.StatusConflict, "共享浏览器当前未运行，请先为授权任务启动浏览器")
+		return false
+	}
+	if err := s.canAccessBrowserScope(r.Context(), actor, st.ProfileScope); err != nil {
+		if writeEnt(w, err) {
+			return false
+		}
+		writeErr(w, http.StatusForbidden, "无权访问或控制当前项目的共享浏览器会话")
+		return false
+	}
+	return true
+}
+
+func (s *Server) browserStatus(w http.ResponseWriter, r *http.Request) {
 	if s.browser == nil {
 		writeJSON(w, 200, SharedBrowserStatus{Tabs: []sbPage{}})
 		return
 	}
-	writeJSON(w, 200, s.browser.Status())
+	st := s.browser.Status()
+	if s.entMode && st.ProfileScope != "" {
+		actor, ok := currentActor(r)
+		if !ok || s.canAccessBrowserScope(r.Context(), actor, st.ProfileScope) != nil {
+			writeJSON(w, 200, SharedBrowserStatus{
+				Enabled: true,
+				Running: false,
+				Tabs:    []sbPage{},
+				Width:   st.Width,
+				Height:  st.Height,
+			})
+			return
+		}
+	}
+	writeJSON(w, 200, st)
 }
 
 // browserStart starts the browser with the proxy the browser MCP row carries, so
@@ -102,6 +158,9 @@ func (s *Server) browserControl(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "the shared browser is turned off (opt-in via -shared-browser or ARTEX_SHARED_BROWSER=true)")
 		return
 	}
+	if !s.requireActiveBrowserAccess(w, r) {
+		return
+	}
 	var req struct {
 		Action string `json:"action"`
 		Target string `json:"target"`
@@ -138,6 +197,9 @@ func (s *Server) browserInput(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "the shared browser is turned off (opt-in via -shared-browser or ARTEX_SHARED_BROWSER=true)")
 		return
 	}
+	if !s.requireActiveBrowserAccess(w, r) {
+		return
+	}
 	var req struct {
 		Events []sbInput `json:"events"`
 	}
@@ -170,6 +232,23 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 409, "the shared browser is turned off (opt-in via -shared-browser or ARTEX_SHARED_BROWSER=true)")
 		return
 	}
+	var entActor enterprise.Actor
+	if s.entMode {
+		var hasActor bool
+		entActor, hasActor = currentActor(r)
+		if !hasActor {
+			writeErr(w, http.StatusUnauthorized, "未授权")
+			return
+		}
+		if st := s.browser.Status(); st.ProfileScope != "" {
+			if err := s.canAccessBrowserScope(r.Context(), entActor, st.ProfileScope); err != nil {
+				if !writeEnt(w, err) {
+					writeErr(w, http.StatusForbidden, "无权访问当前项目的共享浏览器实时画面")
+				}
+				return
+			}
+		}
+	}
 	// A long-lived stream must not be cut by the server's write timeout.
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -187,6 +266,12 @@ func (s *Server) browserStream(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case ev := <-ch:
+			if s.entMode {
+				curScope := s.browser.Status().ProfileScope
+				if curScope != "" && s.canAccessBrowserScope(ctx, entActor, curScope) != nil {
+					return
+				}
+			}
 			fmt.Fprintf(w, "data: %s\n\n", ev)
 			flusher.Flush()
 		case <-ping.C:

@@ -31,4 +31,23 @@ func TestStaticCacheAndGzip(t *testing.T) {
 	if png.Header().Get("Content-Encoding") != "" {
 		t.Fatal("compressed image was gzipped again")
 	}
+
+	qZeroReq := httptest.NewRequest(http.MethodGet, "/_next/static/app.js", nil)
+	qZeroReq.Header.Set("Accept-Encoding", "gzip;q=0")
+	qZero := httptest.NewRecorder()
+	writeStaticBody(qZero, qZeroReq, "_next/static/app.js", body)
+	if qZero.Header().Get("Content-Encoding") != "" {
+		t.Fatal("gzip;q=0 must not compress response")
+	}
+
+	headReq := httptest.NewRequest(http.MethodHead, "/_next/static/app.js", nil)
+	headReq.Header.Set("Accept-Encoding", "gzip")
+	headRes := httptest.NewRecorder()
+	writeStaticBody(headRes, headReq, "_next/static/app.js", body)
+	if headRes.Body.Len() != 0 {
+		t.Fatalf("HEAD response must have empty body, got %d bytes", headRes.Body.Len())
+	}
+	if headRes.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatal("HEAD response should advertise gzip Content-Encoding")
+	}
 }

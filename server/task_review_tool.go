@@ -68,7 +68,11 @@ func (s *Server) toolGetTaskReview() actool.CoreTool {
 				return actool.Errorf("找不到可复盘的任务: " + a.TaskID), nil
 			}
 			if s.entMode {
-				if actor, ok := ctx.Value(actorKey{}).(enterprise.Actor); ok {
+				actor, ok := ctx.Value(actorKey{}).(enterprise.Actor)
+				if !ok {
+					return actool.Errorf("找不到可复盘的任务: " + a.TaskID), nil
+				}
+				if !actor.Platform() {
 					taskID, err := strconv.ParseInt(t.ID, 10, 64)
 					if err != nil {
 						return actool.Errorf("找不到可复盘的任务: " + a.TaskID), nil
