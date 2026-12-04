@@ -138,8 +138,19 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 
 	var redirects []string
 	var crossHostRedirect string
+	transport, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		transport = &http.Transport{}
+	} else {
+		transport = transport.Clone()
+	}
+	// Never inherit HTTP_PROXY. When the target gate is attached, dial through
+	// its pinned dialer so a second DNS answer cannot leave the approval.
+	transport.Proxy = nil
+	transport.DialContext = intercept.PinnedDialer("target_fingerprint", s.m != nil && s.m.interceptor != nil)
 	client := &http.Client{
-		Timeout: 3 * time.Second,
+		Timeout:   3 * time.Second,
+		Transport: transport,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			req.URL.User = nil
 			req.Header.Del("Authorization")

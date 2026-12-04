@@ -5,9 +5,12 @@ package llmhttp
 
 import (
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"syscall"
+	"time"
 )
 
 // NewClient builds an HTTP client for an LLM endpoint. Supported proxies are
@@ -32,4 +35,17 @@ func NewClient(rawProxy string) (*http.Client, error) {
 		}
 	}
 	return &http.Client{Transport: transport}, nil
+}
+
+// InstallDialGuard checks every address the client dials and ignores the
+// process proxy environment. The proxy already configured on the client is kept.
+func InstallDialGuard(client *http.Client, control func(network, address string, c syscall.RawConn) error) error {
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok || tr == nil {
+		return fmt.Errorf("llm: transport cannot be guarded")
+	}
+	tr = tr.Clone()
+	tr.DialContext = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second, Control: control}).DialContext
+	client.Transport = tr
+	return nil
 }

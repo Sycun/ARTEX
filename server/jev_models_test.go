@@ -32,7 +32,7 @@ func TestJevModelListAndConnectionEndpoints(t *testing.T) {
 		}
 	}))
 	defer upstream.Close()
-	s := &Server{}
+	s := &Server{allowLoopbackModels: true}
 	for _, tc := range []struct {
 		name    string
 		handler http.HandlerFunc

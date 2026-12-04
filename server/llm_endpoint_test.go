@@ -51,7 +51,7 @@ func TestLLMTestGlobalKeyOnlyForGlobalEndpoint(t *testing.T) {
 	}))
 	t.Cleanup(other.Close)
 
-	s := &Server{}
+	s := &Server{allowLoopbackModels: true}
 	s.llmCfg = agent.ConfigFrom("anthropic", "m", saved.URL, "global-secret", "")
 	post := func(base string) map[string]any {
 		b, _ := json.Marshal(map[string]any{

@@ -24,7 +24,7 @@ func TestValidateExemptionHost(t *testing.T) {
 		"::ffff:169.254.169.254",           // the same address, IPv4-mapped
 		"fd00:ec2::254", "100.100.100.200", // metadata outside link-local
 		"127.0.0.1", "127.8.8.8", "::1", "::ffff:127.0.0.1", // loopback
-		"0.0.0.0", "::", // unspecified
+		"0.0.0.0", "0.0.0.1", "0.1.2.3", "::", // unspecified and 0.0.0.0/8
 		"224.0.0.1", "239.255.255.250", "ff02::1", "ff05::2", // multicast
 	} {
 		if err := ValidateExemptionHost(host); err == nil {

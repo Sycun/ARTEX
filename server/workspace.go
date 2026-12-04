@@ -3,7 +3,6 @@ package server
 import (
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -22,6 +21,43 @@ const (
 	maxWorkspaceUpload = 512 << 20 // 512 MiB per upload request
 )
 
+// workspaceDeniedPrefixes are platform-internal subtrees under the data dir
+// that the workspace file manager must never expose.
+var workspaceDeniedPrefixes = []string{
+	"traffic/_ca",
+	"traffic/_index",
+	"traffic/_blobs",
+	"archives",
+	"restricted",
+	"transcripts",
+	"noa",
+	".delete-staging",
+}
+
+func workspaceRelDenied(rel string) bool {
+	rel = filepath.ToSlash(strings.TrimPrefix(filepath.Clean("/"+rel), "/"))
+	if rel == "" || rel == "." {
+		return false
+	}
+	segs := strings.Split(rel, "/")
+	for i, seg := range segs {
+		segs[i] = strings.ToLower(strings.TrimRight(seg, ". "))
+	}
+	norm := strings.Join(segs, "/")
+	for _, p := range workspaceDeniedPrefixes {
+		if norm == p || strings.HasPrefix(norm, p+"/") {
+			return true
+		}
+	}
+	// Also cover per-source .delete-staging-* directories next to tasks/spill/transcripts.
+	for _, seg := range segs {
+		if strings.HasPrefix(seg, ".delete-staging") {
+			return true
+		}
+	}
+	return false
+}
+
 // wsResolve maps a user-supplied relative path to an absolute path INSIDE the work
 // dir. It returns ok=false if the path would escape the root. filepath.Clean on a
 // rooted copy collapses any ".." so nothing can climb above the root.
@@ -29,6 +65,9 @@ func (s *Server) wsResolve(rel string) (string, bool) {
 	base := filepath.Clean(s.m.dir)
 	rel = strings.TrimPrefix(strings.TrimSpace(rel), "/")
 	clean := filepath.Clean("/" + rel) // e.g. "/a/../../etc" → "/etc" (still rooted at "/")
+	if workspaceRelDenied(clean) {
+		return "", false
+	}
 	abs := filepath.Clean(filepath.Join(base, clean))
 	if abs != base && !strings.HasPrefix(abs, base+string(os.PathSeparator)) {
 		return "", false
@@ -61,29 +100,41 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "非法路径")
 		return
 	}
-	fi, err := os.Stat(abs)
+	root, rel, err := s.openWorkRoot(abs)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	defer root.Close()
+	dir, err := root.Open(rel)
 	if err != nil {
 		writeErr(w, 404, "路径不存在")
 		return
 	}
-	if !fi.IsDir() {
+	defer dir.Close()
+	fi, err := dir.Stat()
+	if err != nil || !fi.IsDir() {
 		writeErr(w, 400, "不是目录")
 		return
 	}
-	ents, err := os.ReadDir(abs)
+	ents, err := dir.ReadDir(-1)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
 	out := make([]wsEntry, 0, len(ents))
 	for _, e := range ents {
+		entryRel := s.wsRel(filepath.Join(abs, e.Name()))
+		if workspaceRelDenied(entryRel) {
+			continue
+		}
 		info, err := e.Info()
 		if err != nil {
 			continue
 		}
 		out = append(out, wsEntry{
 			Name:  e.Name(),
-			Path:  s.wsRel(filepath.Join(abs, e.Name())),
+			Path:  entryRel,
 			Dir:   e.IsDir(),
 			Size:  info.Size(),
 			MTime: info.ModTime().UnixMilli(),
@@ -107,22 +158,41 @@ func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "非法路径")
 		return
 	}
-	fi, err := os.Stat(abs)
+	root, rel, err := s.openWorkRoot(abs)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	defer root.Close()
+	fi, err := root.Lstat(rel)
 	if err != nil {
 		writeErr(w, 404, "文件不存在")
+		return
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		writeErr(w, 400, "拒绝读取符号链接")
 		return
 	}
 	if fi.IsDir() {
 		writeErr(w, 400, "是目录，不能作为文件读取")
 		return
 	}
-	f, err := os.Open(abs)
+	if !fi.Mode().IsRegular() {
+		writeErr(w, 400, "拒绝读取非常规文件")
+		return
+	}
+	f, err := root.Open(rel)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
 	defer f.Close()
-	writeTextFile(w, s.wsRel(abs), f, fi.Size())
+	opened, err := f.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(fi, opened) {
+		writeErr(w, 400, "读取期间文件发生变化")
+		return
+	}
+	writeTextFile(w, rel, f, opened.Size())
 }
 
 // POST /api/workspace/write  {path, content} — create/overwrite a text file.
@@ -140,19 +210,17 @@ func (s *Server) wsWrite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "非法路径")
 		return
 	}
-	if fi, err := os.Stat(abs); err == nil && fi.IsDir() {
-		writeErr(w, 400, "目标是目录")
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
+	root, rel, err := s.openWorkRoot(abs)
+	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	if err := os.WriteFile(abs, []byte(req.Content), 0o644); err != nil {
+	defer root.Close()
+	if err := writeRootFile(root, rel, []byte(req.Content)); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "path": s.wsRel(abs)})
+	writeJSON(w, 200, map[string]any{"ok": true, "path": rel})
 }
 
 // POST /api/workspace/mkdir  {path}
@@ -169,11 +237,17 @@ func (s *Server) wsMkdir(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "非法路径")
 		return
 	}
-	if err := os.MkdirAll(abs, 0o755); err != nil {
+	root, rel, err := s.openWorkRoot(abs)
+	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true, "path": s.wsRel(abs)})
+	defer root.Close()
+	if err := ensureRootRealDir(root, rel, 0o755); err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "path": rel})
 }
 
 // DELETE /api/workspace/delete?path=<rel> — removes a file or a directory tree
@@ -188,11 +262,26 @@ func (s *Server) wsDelete(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "不能删除工作区根目录")
 		return
 	}
-	if _, err := os.Stat(abs); err != nil {
+	root, rel, err := s.openWorkRoot(abs)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	defer root.Close()
+	fi, err := root.Lstat(rel)
+	if err != nil {
 		writeErr(w, 404, "路径不存在")
 		return
 	}
-	if err := os.RemoveAll(abs); err != nil {
+	if fi.Mode()&os.ModeSymlink != 0 {
+		if err := root.Remove(rel); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true})
+		return
+	}
+	if err := root.RemoveAll(rel); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -206,15 +295,32 @@ func (s *Server) wsDownload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "非法路径")
 		return
 	}
-	fi, err := os.Stat(abs)
-	if err != nil || fi.IsDir() {
+	root, rel, err := s.openWorkRoot(abs)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	defer root.Close()
+	fi, err := root.Lstat(rel)
+	if err != nil || !fi.Mode().IsRegular() {
 		writeErr(w, 404, "文件不存在")
+		return
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(fi, opened) {
+		writeErr(w, 400, "下载期间文件发生变化")
 		return
 	}
 	name := filepath.Base(abs)
 	// RFC 5987 filename* keeps non-ASCII names intact; plain filename is the fallback.
 	setFileDisposition(w, "attachment", name)
-	http.ServeFile(w, r, abs)
+	http.ServeContent(w, r, name, opened.ModTime(), f)
 }
 
 // GET /api/workspace/preview?path=<rel> — serve an image inline for report
@@ -235,18 +341,38 @@ func (s *Server) wsPreview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "非法路径")
 		return
 	}
-	fi, err := os.Stat(abs)
+	root, err := os.OpenRoot(s.m.dir)
+	if err != nil {
+		writeErr(w, 500, "打开工作目录失败: "+err.Error())
+		return
+	}
+	defer root.Close()
+	var rel string
+	if rel = s.wsRel(abs); rel != "" {
+		if parent := filepath.Dir(rel); parent != "." {
+			if verifyRootRealDir(root, parent) != nil {
+				rel = ""
+			}
+		}
+	}
+	var fi os.FileInfo
+	if rel != "" && !workspaceRelDenied(rel) {
+		fi, err = root.Lstat(rel)
+	} else {
+		err = os.ErrNotExist
+	}
 	// Reports use the workspace-relative canonical path
 	// findings/screenshots/finding-<node>-step-<n>.png, while the files live
 	// under the per-conversation session directory. Resolve that exact suffix
 	// in the newest matching session so the links stay portable across reports.
-	if (err != nil || fi.IsDir()) && !filepath.IsAbs(rawPath) {
+	if (err != nil || fi == nil || !fi.Mode().IsRegular()) && !filepath.IsAbs(rawPath) {
 		if fallback, found := s.findSessionPreview(rawPath); found {
 			abs = fallback
-			fi, err = os.Stat(abs)
+			rel = s.wsRel(abs)
+			fi, err = root.Lstat(rel)
 		}
 	}
-	if err != nil || fi.IsDir() {
+	if err != nil || fi == nil || !fi.Mode().IsRegular() {
 		writeErr(w, 404, "文件不存在")
 		return
 	}
@@ -255,19 +381,26 @@ func (s *Server) wsPreview(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 415, "仅支持图片预览")
 		return
 	}
+	f, err := root.Open(rel)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(fi, opened) {
+		writeErr(w, 404, "文件不存在")
+		return
+	}
 	if s.m.pg.GetBool(settingScreenshotTimestamp, defaultScreenshotTimestamp) {
 		rawRel := filepath.ToSlash(strings.TrimPrefix(strings.TrimSpace(rawPath), "/"))
-		rel := filepath.ToSlash(s.wsRel(abs))
-		if strings.HasPrefix(rawRel, "findings/screenshots/") || strings.HasPrefix(rel, "findings/screenshots/") || strings.Contains(rel, "/findings/screenshots/") {
-			// The frontend renders this as a small top-right overlay. Use the
-			// file mtime so the label reflects capture/save time, not view time.
-			// Containers may run with UTC even when the host is configured for
-			// China Standard Time, so make the report display zone explicit.
-			w.Header().Set("X-Report-Screenshot-Timestamp", reportScreenshotTimestamp(fi.ModTime()))
+		relSlash := filepath.ToSlash(rel)
+		if strings.HasPrefix(rawRel, "findings/screenshots/") || strings.HasPrefix(relSlash, "findings/screenshots/") || strings.Contains(relSlash, "/findings/screenshots/") {
+			w.Header().Set("X-Report-Screenshot-Timestamp", reportScreenshotTimestamp(opened.ModTime()))
 		}
 	}
 	w.Header().Set("Content-Disposition", "inline; filename=\""+sanitizeFilename(filepath.Base(abs))+"\"")
-	http.ServeFile(w, r, abs)
+	http.ServeContent(w, r, filepath.Base(abs), opened.ModTime(), f)
 }
 
 func reportScreenshotTimestamp(t time.Time) string {
@@ -382,9 +515,21 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "非法路径")
 		return
 	}
-	if fi, err := os.Stat(dirAbs); err != nil || !fi.IsDir() {
-		writeErr(w, 400, "目标目录不存在")
+	root, rel, err := s.openWorkRoot(dirAbs)
+	if err != nil {
+		writeErr(w, 500, err.Error())
 		return
+	}
+	defer root.Close()
+	if rel == "" {
+		rel = "."
+	}
+	fi, err := root.Lstat(rel)
+	if rel != "." {
+		if err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+			writeErr(w, 400, "目标目录不存在")
+			return
+		}
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxWorkspaceUpload)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
@@ -399,54 +544,24 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 	saved := 0
 	for _, hdr := range files {
 		name := filepath.Base(hdr.Filename) // strip any path component
-		if name == "" || name == "." || name == ".." {
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 			continue
 		}
-		destAbs, okd := s.wsResolve(filepath.Join(s.wsRel(dirAbs), name))
-		if !okd {
-			continue
+		destRel := name
+		if rel != "." {
+			destRel = filepath.Join(rel, name)
 		}
-		if err := saveUpload(hdr, destAbs); err != nil {
+		if err := ensureRootRealDir(root, filepath.Dir(destRel), 0o755); err != nil {
+			writeErr(w, 500, safeFSErr(err))
+			return
+		}
+		if _, err := saveRootUploadOverwrite(root, destRel, hdr); err != nil {
 			writeErr(w, 500, safeFSErr(err))
 			return
 		}
 		saved++
 	}
 	writeJSON(w, 200, map[string]any{"uploaded": saved})
-}
-
-func saveUpload(hdr *multipart.FileHeader, dest string) error {
-	src, err := hdr.Open()
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-	if err := refuseUploadSymlink(dest); err != nil {
-		return err
-	}
-	out, err := openUploadFileNoFollow(dest)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-	_, err = io.Copy(out, src)
-	return err
-}
-
-// refuseUploadSymlink rejects a destination that is already a symlink. os.Create
-// would follow it and write outside the work directory.
-func refuseUploadSymlink(dest string) error {
-	fi, err := os.Lstat(dest)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	if fi.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("refusing to write through a symlink")
-	}
-	return nil
 }
 
 // sanitizeFilename strips characters unsafe for a Content-Disposition filename token.

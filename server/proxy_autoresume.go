@@ -536,7 +536,7 @@ func (s *Server) proxyReconnectSuccessWithGuards(guards map[string]proxyReconnec
 		}
 		var err error
 		if s.engine != nil {
-			_, err = s.admitTaskWhenScheduledWithGenerationChecked(t, "resume", true, false, "paused_by_proxy", true, guard.generation, true)
+			_, err = s.admitTaskWhenScheduledWithGenerationChecked(t, "resume", true, false, "paused_by_proxy", true, guard.generation, true, false)
 			if afterAdmission != nil {
 				afterAdmission()
 			}

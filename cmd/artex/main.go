@@ -264,6 +264,9 @@ func run() int {
 		log.Printf("[exec] %v", err)
 		return 1
 	}
+	if err := server.LockDownPrivateDataDirs(cfg.DataDir); err != nil {
+		log.Printf("[data] %v", err)
+	}
 	if err := server.InstallBashShim(priv); err != nil {
 		log.Printf("[exec] %v", err)
 		return 1

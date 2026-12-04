@@ -390,8 +390,13 @@ func shareRunDirs(dataDir string, gid int) error {
 			return err
 		}
 		for _, e := range entries {
-			if !e.IsDir() {
+			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
 				continue
+			}
+			if sub == "tasks" {
+				if id, err := strconv.ParseInt(e.Name(), 10, 64); err != nil || id <= 0 {
+					continue
+				}
 			}
 			dir := filepath.Join(root, e.Name())
 			if sub == "tasks" {

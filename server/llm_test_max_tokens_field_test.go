@@ -30,6 +30,7 @@ func TestLLMTestHonorsMaxTokensField(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
+	s.allowLoopbackModels = true
 
 	var mu sync.Mutex
 	var lastBody map[string]any

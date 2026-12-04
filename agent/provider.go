@@ -19,6 +19,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/Autumn-27/artex/llmhttp"
@@ -85,6 +86,18 @@ type Config struct {
 	// Retry 是该配置解析后的重试参数(profile 覆盖 → 全局策略 → 内置默认,由
 	// server 侧解析)。三层的含义见 RetryConfig;零值 = 完全沿用内置默认。
 	Retry RetryConfig
+	// Probe, when set, checks every address this provider dials and replaces
+	// the redirect policy. The connection test sets it so a caller-supplied
+	// URL cannot reach a non-public address. Nil keeps the ordinary client.
+	// A pointer keeps Config comparable for the provider cache.
+	Probe *ProbeDial
+}
+
+// ProbeDial is the connection-test and runtime model dial policy. It is not part of a saved profile.
+type ProbeDial struct {
+	BeforeRequest func(req *http.Request) error
+	Control       func(network, address string, c syscall.RawConn) error
+	CheckRedirect func(req *http.Request, via []*http.Request) error
 }
 
 // RetryConfig 是随一个 LLM 配置走的重试参数。每层的「次数」统一语义:
@@ -351,7 +364,13 @@ func (c Config) NewProviderWithLimiter(limiter *RequestLimiter) (llm.Provider, e
 	if c.Jev {
 		return nil, fmt.Errorf("Jev System One 仅可用于拦截判定模型，不能作为聊天 provider")
 	}
-	client, err := quotaAwareHTTPClient(c.Proxy, c.SessionHeaderKey)
+	var beforeReq func(*http.Request) error
+	var control func(string, string, syscall.RawConn) error
+	var redirect func(*http.Request, []*http.Request) error
+	if c.Probe != nil {
+		beforeReq, control, redirect = c.Probe.BeforeRequest, c.Probe.Control, c.Probe.CheckRedirect
+	}
+	client, err := quotaAwareHTTPClient(c.Proxy, c.SessionHeaderKey, beforeReq, control, redirect)
 	if err != nil {
 		return nil, err
 	}
@@ -482,7 +501,8 @@ func IsQuotaExhaustedMessage(message string) bool {
 // 402 lets a task router fail over immediately while retaining the original
 // response body for provider-specific classification and audit logs.
 type quotaAwareTransport struct {
-	base http.RoundTripper
+	base          http.RoundTripper
+	beforeRequest func(*http.Request) error
 	// sessionHeaderKey, when non-empty, is the HTTP header name each request
 	// carries; its value is the session id read from the request context. Empty
 	// disables it. See Config.SessionHeaderKey.
@@ -490,6 +510,14 @@ type quotaAwareTransport struct {
 }
 
 func (t quotaAwareTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if t.beforeRequest != nil {
+		if err := t.beforeRequest(req); err != nil {
+			if req.Body != nil {
+				_ = req.Body.Close()
+			}
+			return nil, err
+		}
+	}
 	// Custom session-id header: name is user-configured, value is THIS run's
 	// session id (norma stashes it on the context via transcript.WithSessionID).
 	// Stable across a session's turns and distinct across sessions — exactly what
@@ -551,12 +579,44 @@ func requestBodySnapshot(req *http.Request) string {
 	return string(b)
 }
 
-func quotaAwareHTTPClient(proxy, sessionHeaderKey string) (*http.Client, error) {
+// SameOriginRedirect keeps a model client on the origin it was configured with.
+// A cross-origin hop is returned as the final response (3xx) instead of being
+// followed, so the request body and credential headers are never replayed at a
+// different host.
+func SameOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) == 0 {
+		return nil
+	}
+	if len(via) >= 10 {
+		return fmt.Errorf("stopped after 10 redirects")
+	}
+	origin := via[0].URL
+	if !strings.EqualFold(req.URL.Scheme, origin.Scheme) || !strings.EqualFold(req.URL.Host, origin.Host) {
+		return http.ErrUseLastResponse
+	}
+	return nil
+}
+
+func quotaAwareHTTPClient(proxy, sessionHeaderKey string, beforeReq func(*http.Request) error, dialControl func(string, string, syscall.RawConn) error, checkRedirect func(*http.Request, []*http.Request) error) (*http.Client, error) {
 	client, err := llmhttp.NewClient(proxy)
 	if err != nil {
 		return nil, err
 	}
-	client.Transport = quotaAwareTransport{base: client.Transport, sessionHeaderKey: strings.TrimSpace(sessionHeaderKey)}
+	if dialControl != nil {
+		if err := llmhttp.InstallDialGuard(client, dialControl); err != nil {
+			return nil, err
+		}
+	}
+	if checkRedirect != nil {
+		client.CheckRedirect = checkRedirect
+	} else {
+		client.CheckRedirect = SameOriginRedirect
+	}
+	client.Transport = quotaAwareTransport{
+		base:             client.Transport,
+		beforeRequest:    beforeReq,
+		sessionHeaderKey: strings.TrimSpace(sessionHeaderKey),
+	}
 	return client, nil
 }
 

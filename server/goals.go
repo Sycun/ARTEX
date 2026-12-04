@@ -138,17 +138,24 @@ func (s *Server) admitTaskWhenScheduled(t *Task, mode string, requirePaused, sch
 // a user while the probe was in flight. preserveSchedule keeps calendar state
 // and never creates schedule_manual_until (used by proxy recovery).
 func (s *Server) admitTaskWhenScheduledWithReason(t *Task, mode string, requirePaused, scheduled bool, requiredReason string, preserveSchedule bool) (queued bool, err error) {
-	return s.admitTaskWhenScheduledWithGenerationChecked(t, mode, requirePaused, scheduled, requiredReason, preserveSchedule, 0, false)
+	return s.admitTaskWhenScheduledWithGenerationChecked(t, mode, requirePaused, scheduled, requiredReason, preserveSchedule, 0, false, false)
 }
 
 // admitTaskWhenScheduledWithGeneration checks the supplied reconnect round.
 // Generation zero is valid; callers that do not have a round use the explicit
 // unchecked form through admitTaskWhenScheduledWithReason.
 func (s *Server) admitTaskWhenScheduledWithGeneration(t *Task, mode string, requirePaused, scheduled bool, requiredReason string, preserveSchedule bool, requiredGeneration uint64) (queued bool, err error) {
-	return s.admitTaskWhenScheduledWithGenerationChecked(t, mode, requirePaused, scheduled, requiredReason, preserveSchedule, requiredGeneration, true)
+	return s.admitTaskWhenScheduledWithGenerationChecked(t, mode, requirePaused, scheduled, requiredReason, preserveSchedule, requiredGeneration, true, false)
 }
 
-func (s *Server) admitTaskWhenScheduledWithGenerationChecked(t *Task, mode string, requirePaused, scheduled bool, requiredReason string, preserveSchedule bool, requiredGeneration uint64, checkGeneration bool) (queued bool, err error) {
+// admitAgentRevival is the automatic revival path for agent tools. It refuses
+// a timed-out task. Settling and an exhausted run budget are refused for every
+// admission, including an operator resume.
+func (s *Server) admitAgentRevival(t *Task) (bool, error) {
+	return s.admitTaskWhenScheduledWithGenerationChecked(t, "resume", false, false, "", false, 0, false, true)
+}
+
+func (s *Server) admitTaskWhenScheduledWithGenerationChecked(t *Task, mode string, requirePaused, scheduled bool, requiredReason string, preserveSchedule bool, requiredGeneration uint64, checkGeneration, blockTimeoutRevive bool) (queued bool, err error) {
 	if t == nil {
 		return false, fmt.Errorf("task not found")
 	}
@@ -208,6 +215,9 @@ func (s *Server) admitTaskWhenScheduledWithGenerationChecked(t *Task, mode strin
 		}
 	}
 	wasTerminal := isTerminalStatus(lifecycle.Status)
+	if err := revivalBlocked(lifecycle.Status, s.engine.isSettling(t.ID), blockTimeoutRevive, wasTerminal && s.engine.budgetBlocksClaim(t.ID)); err != nil {
+		return false, err
+	}
 	wasPaused := lifecycle.Paused || s.engine.IsPaused(t.ID)
 	wasQueued := lifecycle.Queued
 	engineWasPaused := s.engine.IsPaused(t.ID)
@@ -472,6 +482,34 @@ func (s *Server) reviveTask(t *Task) {
 	if _, err := s.admitTask(t, "resume"); err != nil {
 		log.Printf("[revive] task %s 恢复失败: %v", t.ID, err)
 	}
+}
+
+// reviveTaskFromAgent 是 Agent 工具的自动拉起。超时任务不拉；正在收尾或运行预算
+// 已耗尽的任务，操作员手动恢复同样会被准入拒绝。
+func (s *Server) reviveTaskFromAgent(t *Task) {
+	if t == nil {
+		return
+	}
+	if _, err := s.admitAgentRevival(t); err != nil {
+		log.Printf("[revive] task %s 跳过 Agent 自动拉起: %v", t.ID, err)
+	}
+}
+
+// revivalBlocked reports why this admission must not start another run.
+// A settling task and a terminal task whose run budget can no longer dispatch
+// a worker are refused for every caller. blockTimeout additionally refuses a
+// timed-out task, which is the agent-driven path.
+func revivalBlocked(status string, settling, blockTimeout, budgetBlocked bool) error {
+	if settling && !isTerminalStatus(status) {
+		return fmt.Errorf("任务正在收尾，不能准入")
+	}
+	if blockTimeout && status == "timeout" {
+		return fmt.Errorf("任务已超时，不能由 Agent 自动拉起")
+	}
+	if budgetBlocked {
+		return fmt.Errorf("任务运行预算已耗尽")
+	}
+	return nil
 }
 
 // createGoals materializes the goal node(s) under the task root (rel objective)

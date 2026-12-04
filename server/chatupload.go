@@ -90,8 +90,19 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	default:
 		baseDir = filepath.Join(s.m.dir, sub, id)
 	}
-	dir := filepath.Join(baseDir, "uploads")
-	if err := os.MkdirAll(dir, 0o775); err != nil {
+	root, err := os.OpenRoot(s.m.dir)
+	if err != nil {
+		writeErr(w, 500, "打开工作目录失败: "+err.Error())
+		return
+	}
+	defer root.Close()
+	relBase, err := filepath.Rel(s.m.dir, baseDir)
+	if err != nil || relBase == ".." || strings.HasPrefix(relBase, ".."+string(filepath.Separator)) || filepath.IsAbs(relBase) {
+		writeErr(w, 500, "上传目录越出工作区")
+		return
+	}
+	relDir := filepath.Join(relBase, "uploads")
+	if err := ensureRootRealDir(root, relDir, 0o775); err != nil {
 		writeErr(w, 500, "建目录失败: "+err.Error())
 		return
 	}
@@ -111,32 +122,14 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
 			continue
 		}
-		dest := uniqueUploadPath(dir, name)
-		if err := saveUpload(hdr, dest); err != nil {
+		finalName, err := saveRootChatUpload(root, relDir, name, hdr)
+		if err != nil {
 			writeErr(w, 500, "保存失败: "+err.Error())
 			return
 		}
-		base := filepath.Base(dest)
-		out = append(out, chatAttachment{Name: base, Path: "uploads/" + base, Size: hdr.Size, Abs: dest})
+		out = append(out, chatAttachment{Name: finalName, Path: "uploads/" + finalName, Size: hdr.Size, Abs: filepath.Join(baseDir, "uploads", finalName)})
 	}
 	writeJSON(w, 200, map[string]any{"attachments": out})
-}
-
-// uniqueUploadPath returns dir/name, or dir/name-1, dir/name-2… when it already exists,
-// so re-uploading the same filename never clobbers a prior attachment.
-func uniqueUploadPath(dir, name string) string {
-	dest := filepath.Join(dir, name)
-	if _, err := os.Stat(dest); os.IsNotExist(err) {
-		return dest
-	}
-	ext := filepath.Ext(name)
-	stem := strings.TrimSuffix(name, ext)
-	for i := 1; ; i++ {
-		cand := filepath.Join(dir, fmt.Sprintf("%s-%d%s", stem, i, ext))
-		if _, err := os.Stat(cand); os.IsNotExist(err) {
-			return cand
-		}
-	}
 }
 
 // composeAgentMessage appends an attachment manifest to the user's message so the agent

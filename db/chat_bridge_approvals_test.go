@@ -69,7 +69,11 @@ func TestChatBridgeApprovalLifecycle(t *testing.T) {
 		t.Fatalf("still to push after create: %+v", got)
 	}
 	// Before the message id is known, a press cannot count.
-	if a, err := d.UseChatBridgeApproval(ctx, kind, "100", "", "hash-1", "u"); err != nil || a != nil {
+	b, err := d.ChatBridgeByKind(ctx, kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, err := d.UseChatBridgeApproval(ctx, kind, "100", "", "hash-1", "u", b.ConfigVersion); err != nil || a != nil {
 		t.Fatalf("press before send = %+v %v", a, err)
 	}
 	if err := d.SetChatBridgeApprovalMessage(ctx, id, "555"); err != nil {
@@ -79,16 +83,19 @@ func TestChatBridgeApprovalLifecycle(t *testing.T) {
 	// A press from another chat, on another message or with another nonce
 	// does not count.
 	for _, c := range []struct{ chat, msg, hash string }{{"200", "555", "hash-1"}, {"100", "556", "hash-1"}, {"100", "555", "hash-x"}} {
-		if a, err := d.UseChatBridgeApproval(ctx, kind, c.chat, c.msg, c.hash, "u"); err != nil || a != nil {
+		if a, err := d.UseChatBridgeApproval(ctx, kind, c.chat, c.msg, c.hash, "u", b.ConfigVersion); err != nil || a != nil {
 			t.Fatalf("press %+v = %+v %v", c, a, err)
 		}
 	}
+	if a, err := d.UseChatBridgeApproval(ctx, kind, "100", "555", "hash-1", "u", b.ConfigVersion+1); err != nil || a != nil {
+		t.Fatalf("stale config version = %+v %v", a, err)
+	}
 	// The right press counts once.
-	a, err := d.UseChatBridgeApproval(ctx, kind, "100", "555", "hash-1", "telegram user 7")
+	a, err := d.UseChatBridgeApproval(ctx, kind, "100", "555", "hash-1", "telegram user 7", b.ConfigVersion)
 	if err != nil || a == nil || a.PendingID != pending || a.MessageText != "Approval needed" {
 		t.Fatalf("press = %+v %v", a, err)
 	}
-	if a, err := d.UseChatBridgeApproval(ctx, kind, "100", "555", "hash-1", "telegram user 7"); err != nil || a != nil {
+	if a, err := d.UseChatBridgeApproval(ctx, kind, "100", "555", "hash-1", "telegram user 7", b.ConfigVersion); err != nil || a != nil {
 		t.Fatalf("second press = %+v %v", a, err)
 	}
 	// A used push is not closed again.
@@ -142,7 +149,11 @@ func TestChatBridgeApprovalsToClose(t *testing.T) {
 		t.Fatalf("to close = %+v %v", got, err)
 	}
 	// An expired nonce no longer counts.
-	if a, err := d.UseChatBridgeApproval(ctx, kind, "100", "mh-expired", "h-expired", "u"); err != nil || a != nil {
+	bridge, err := d.ChatBridgeByKind(ctx, kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, err := d.UseChatBridgeApproval(ctx, kind, "100", "mh-expired", "h-expired", "u", bridge.ConfigVersion); err != nil || a != nil {
 		t.Fatalf("expired press = %+v %v", a, err)
 	}
 	for _, a := range got {

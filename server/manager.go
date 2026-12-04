@@ -706,6 +706,7 @@ func NewManagerWithMode(dir, proxyAddr, mode string) (*Manager, error) {
 }
 
 func newManager(dir, proxyAddr, mode string) (*Manager, error) {
+	disableNormaRipgrepInstall()
 	// Resolve the data dir to an ABSOLUTE path up front. Every data path derives
 	// from it — notably the MITM CA cert, whose path is injected into worker shells
 	// (SSL_CERT_FILE/CURL_CA_BUNDLE) and read by WebFetch. A relative path (the

@@ -28,7 +28,6 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept/jev"
-	"github.com/Autumn-27/artex/llmhttp"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
 )
@@ -2008,6 +2007,10 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	if err := s.checkLLMProfileRoute(r.Context(), p.Format, p.BaseURL, p.Proxy); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	id, err := pg.SaveProfile(&p)
 	if err != nil {
 		if errors.Is(err, db.ErrJevProfileJudgeOnly) {
@@ -2309,9 +2312,10 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Build HTTP client with the same profile proxy semantics as LLM calls.
-	client, err := llmhttp.NewClient(req.Proxy)
+	// The probe guard refuses non-public targets and ignores the process proxy.
+	client, err := s.llmProbeHTTPClient(req.Proxy)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	client.Timeout = 30 * time.Second
@@ -2320,6 +2324,10 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	var lastErr string
 	emptyOK := false
 	for _, c := range candidates {
+		if err := s.guardLLMProbeURL(r.Context(), c.url); err != nil {
+			lastErr = err.Error()
+			continue
+		}
 		httpReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, c.url, nil)
 		if err != nil {
 			lastErr = "构建请求失败: " + err.Error()

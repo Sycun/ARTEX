@@ -86,6 +86,9 @@ type Server struct {
 
 	// mcpStoreOverride replaces the PostgreSQL-backed MCP server store in tests.
 	mcpStoreOverride mcpStore
+	// allowLoopbackModels lets tests dial a local httptest server. Production
+	// stays closed unless ARTEX_LLM_PRIVATE_ENDPOINTS is set.
+	allowLoopbackModels bool
 	// mcpCreateMu serializes MCP task creation so a token's quota check and the
 	// creation it guards cannot interleave with another request on the same token.
 	mcpCreateMu sync.Mutex
@@ -689,7 +692,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	}
 	if prov == nil {
 		var err error
-		prov, err = cfg.NewProviderWithLimiter(s.requestLimiterForProfile(0))
+		prov, err = s.guardRuntimeLLMConfig(cfg).NewProviderWithLimiter(s.requestLimiterForProfile(0))
 		if err != nil {
 			return err
 		}
@@ -881,7 +884,7 @@ func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool)
 	// Building the HTTP client does not perform network I/O. Keep this step
 	// under the generation lock so a stale build cannot overwrite the retained
 	// limiter's settings after a newer configuration has already been installed.
-	prov, err := cfg.NewProviderWithLimiter(s.requestLimiterForProfileLocked(id))
+	prov, err := s.guardRuntimeLLMConfig(cfg).NewProviderWithLimiter(s.requestLimiterForProfileLocked(id))
 	if err != nil {
 		s.provCacheMu.Unlock()
 		log.Printf("[engine] build provider for LLM profile %d failed: %v", id, err)
@@ -1911,8 +1914,12 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, withheldLLMKeyMessage(saved.APIKey != ""))
 		return
 	}
+	if err := s.checkLLMProfileRoute(r.Context(), cfg.Provider(), cfg.BaseURL, cfg.Proxy); err != nil {
+		writeErr(w, 400, err.Error())
+		return
+	}
 	// Validate provider construction before persisting it as the active profile.
-	if _, err := cfg.NewProvider(); err != nil {
+	if _, err := s.guardRuntimeLLMConfig(cfg).NewProvider(); err != nil {
 		writeErr(w, 400, "provider init failed: "+err.Error())
 		return
 	}
@@ -1998,7 +2005,16 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		}
 		testCtx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
-		lat, reply, err := (jev.Config{BaseURL: baseURL, APIKey: apiKey, Model: model, Proxy: proxy}).TestConnection(testCtx)
+		probeClient, probeErr := s.llmProbeHTTPClient(proxy)
+		if probeErr != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": probeErr.Error()})
+			return
+		}
+		if err := s.guardLLMProbeURL(testCtx, baseURL); err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		lat, reply, err := (jev.Config{BaseURL: baseURL, APIKey: apiKey, Model: model, Proxy: proxy, Client: probeClient}).TestConnection(testCtx)
 		if err != nil {
 			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
 			return
@@ -2096,6 +2112,10 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	if cfg.NeedsAPIKey() && cfg.APIKey == "" {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": withheldLLMKeyMessage(withheld)})
+		return
+	}
+	if err := s.applyLLMProbeGuard(&cfg); err != nil {
+		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	// 重试参数【不】带进连接测试:测试有 30s 硬超时,把配置的重试次数/长间隔叠上去

@@ -812,7 +812,7 @@ func TestStoredExemptionVoidOnPrivateOrLoopback(t *testing.T) {
 // it reached the stored list without passing the API.
 func TestStoredExemptionOnIPLiteral(t *testing.T) {
 	g := newGate(t)
-	never := []string{"169.254.169.254", "fe80::1", "fd00:ec2::254", "100.100.100.200", "127.0.0.1", "::1", "0.0.0.0", "::", "224.0.0.1", "ff02::1"}
+	never := []string{"169.254.169.254", "fe80::1", "fd00:ec2::254", "100.100.100.200", "127.0.0.1", "::1", "0.0.0.0", "0.0.0.1", "::", "224.0.0.1", "ff02::1"}
 	g.store.exempt = []db.TargetExemption{{Host: "10.0.0.5", Port: 8080}, {Host: "fd12:3456::5", Port: 8080}, {Host: "203.0.113.7", Port: 8080}}
 	for _, ip := range never {
 		g.store.exempt = append(g.store.exempt, db.TargetExemption{Host: ip, Port: 8080})
