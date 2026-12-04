@@ -143,7 +143,7 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 			emit(r)
 		}
 	}
-	session := newAgentSession(agentcore.Options{
+	session := newAgentSessionContext(ctx, agentcore.Options{
 		Provider:               prov,
 		SystemPrompt:           []string{sys},
 		Tools:                  tools,

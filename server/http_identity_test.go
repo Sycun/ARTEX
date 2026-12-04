@@ -38,7 +38,7 @@ func TestTargetHTTPIdentityOverrides(t *testing.T) {
 				payload := map[string]any{"url": server.URL, "headers": tc.headers, "use_recording_proxy": false}
 				if route == "custom" {
 					raw, _ := json.Marshal(payload)
-					result, err := (&Server{}).runHTTPTool(context.Background(), raw, nil, nil)
+					result, err := (&Server{}).runHTTPTool(context.Background(), "test_http", raw, nil, nil)
 					if err != nil || result.IsError {
 						t.Fatalf("custom tool: %v %+v", err, result)
 					}

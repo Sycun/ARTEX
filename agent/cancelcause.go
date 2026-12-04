@@ -33,6 +33,8 @@ var (
 		"用户通过任务控制接口（POST /api/tasks/{id}/control，action=pause）暂停了任务。本次 Planner/Worker 运行被主动取消；运行中的意图会退回 frontier(open)，恢复任务后重新领取并从头执行")
 	AbortPausedByOrchestrator = cause("paused_by_orchestrator", "编排 Agent 暂停了任务",
 		"编排 Agent 调用了 pause_task 工具暂停本任务。本次 Planner/Worker 运行被主动取消；运行中的意图会退回 frontier(open)，恢复后重新执行")
+	AbortSandboxUnavailable = cause("sandbox_unavailable", "沙箱执行服务不可用",
+		"必需的沙箱执行器或容器后端不可用，任务已安全暂停且不会回退本机执行；运行中的意图退回 frontier(open)，沙箱恢复并继续任务后将重新执行")
 	AbortTaskDeleted = cause("task_deleted", "任务被删除",
 		"任务正在删除（DELETE /api/tasks/{id}），删除屏障已取消该任务正在运行的 Planner、Worker 和主 Agent；本次运行结果不会再被使用")
 	AbortPausedOnReload = cause("paused_on_reload", "后端恢复了任务的暂停状态",

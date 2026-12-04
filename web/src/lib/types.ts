@@ -408,6 +408,8 @@ export interface TaskScopeRow {
   value?: string;
   source: "auto" | "agent" | "manual";
   reason?: string;
+  expanded?: boolean;
+  approved_by_operator?: boolean;
 }
 
 export type CompanyScopeKind = "domain" | "ip" | "cidr" | "icp" | "keyword";
@@ -438,6 +440,7 @@ export interface ScopeRow {
   value?: string; // kind=icp|keyword 时可能由后端直接返回
   raw: string; // 原始用户输入，用于显示和回填
   reason?: string;
+  approved_by_operator?: boolean;
 }
 
 // 企业：type=company 的资产节点 + 图标 + 资产计数 + 资产范围规则。

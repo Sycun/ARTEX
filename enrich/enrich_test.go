@@ -1,11 +1,14 @@
 package enrich
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/intercept"
 )
 
 // Stop after receiving the probe so this request regression needs no database.
@@ -29,7 +32,8 @@ func TestProbeUserAgent(t *testing.T) {
 				return errors.New("probe captured")
 			}
 			e := &Engine{client: client}
-			e.doHTTP(1, server.URL)
+			ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "1"})
+			e.doHTTP(ctx, 1, server.URL)
 			if calls != 1 {
 				t.Fatalf("probe calls = %d, want 1", calls)
 			}

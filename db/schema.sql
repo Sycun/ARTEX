@@ -121,6 +121,7 @@ CREATE TABLE IF NOT EXISTS company_scope (
     value      TEXT,
     raw        TEXT NOT NULL,
     reason     TEXT,
+    approved_by_operator BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT uq_sv2_domain UNIQUE (company_id, domain),
     CONSTRAINT uq_sv2_net    UNIQUE (company_id, net),
@@ -146,6 +147,21 @@ CREATE INDEX IF NOT EXISTS idx_sv2_net     ON company_scope USING GIST(net inet_
 CREATE UNIQUE INDEX IF NOT EXISTS uq_sv2_value ON company_scope(company_id, kind, value) WHERE kind IN ('icp','keyword');
 CREATE INDEX IF NOT EXISTS idx_sv2_icp ON company_scope(value) WHERE kind = 'icp';
 CREATE INDEX IF NOT EXISTS idx_sv2_company ON company_scope(company_id);
+-- One-time upgrade backfill for company_scope.approved_by_operator (#0025):
+-- runs ONLY when adding the column so subsequent schema re-runs do not promote
+-- agent-written or ScopeSentry-synced rows.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'company_scope'
+          AND column_name = 'approved_by_operator'
+    ) THEN
+        ALTER TABLE company_scope ADD COLUMN approved_by_operator BOOLEAN NOT NULL DEFAULT FALSE;
+        UPDATE company_scope SET approved_by_operator = TRUE WHERE approved_by_operator = FALSE;
+    END IF;
+END $$;
 
 -- =====================================================================
 -- B. 推理探索层
@@ -817,8 +833,28 @@ CREATE TABLE IF NOT EXISTS task_scope (
     value       TEXT,          -- icp / keyword
     source      TEXT NOT NULL DEFAULT 'auto' CHECK (source IN ('auto','agent','manual')),
     reason      TEXT,
+    expanded    BOOLEAN NOT NULL DEFAULT FALSE,
+    approved_by_operator BOOLEAN NOT NULL DEFAULT FALSE,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS expanded BOOLEAN NOT NULL DEFAULT FALSE;
+-- One-time upgrade backfill for task_scope.approved_by_operator (#0023):
+-- backfills legacy source='manual' rows once when the column is added, leaving
+-- agent/auto rows false across restarts.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'task_scope'
+          AND column_name = 'approved_by_operator'
+    ) THEN
+        ALTER TABLE task_scope ADD COLUMN approved_by_operator BOOLEAN NOT NULL DEFAULT FALSE;
+        UPDATE task_scope
+        SET approved_by_operator = TRUE
+        WHERE source = 'manual' AND approved_by_operator = FALSE;
+    END IF;
+END $$;
 -- 旧库升级：扩展任务范围，使其与企业范围的单文本框识别能力一致。
 ALTER TABLE task_scope ADD COLUMN IF NOT EXISTS value TEXT;
 ALTER TABLE task_scope DROP CONSTRAINT IF EXISTS task_scope_kind_check;
@@ -831,6 +867,42 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_task_scope_v2 ON task_scope(
 CREATE INDEX IF NOT EXISTS idx_ts_domain  ON task_scope(domain) WHERE kind IN ('root_domain','subdomain');
 CREATE INDEX IF NOT EXISTS idx_ts_net     ON task_scope USING GIST(net inet_ops) WHERE kind IN ('ip','cidr');
 CREATE INDEX IF NOT EXISTS idx_ts_company ON task_scope(company_id) WHERE kind = 'company';
+
+-- Frozen operator-approved company egress snapshots (#0024/#0025).
+DO $$
+DECLARE
+    tbl_existed BOOLEAN;
+BEGIN
+    tbl_existed := to_regclass(current_schema() || '.task_scope_egress') IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS task_scope_egress (
+        task_id    BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+        kind       TEXT NOT NULL CHECK (kind IN ('domain','cidr')),
+        value      TEXT NOT NULL,
+        company_id BIGINT REFERENCES companies(id) ON DELETE CASCADE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (task_id, kind, value)
+    );
+    CREATE INDEX IF NOT EXISTS idx_task_scope_egress_company ON task_scope_egress(company_id);
+    IF NOT tbl_existed THEN
+        INSERT INTO task_scope_egress(task_id, kind, value, company_id)
+        SELECT ts.task_id, 'domain', lower(trim(cs.domain)), cs.company_id
+        FROM task_scope ts
+        JOIN company_scope cs ON cs.company_id = ts.company_id
+        WHERE ts.kind = 'company' AND ts.approved_by_operator = TRUE
+          AND cs.kind = 'domain' AND COALESCE(cs.domain, '') <> ''
+          AND cs.approved_by_operator = TRUE
+        ON CONFLICT DO NOTHING;
+
+        INSERT INTO task_scope_egress(task_id, kind, value, company_id)
+        SELECT ts.task_id, 'cidr', cs.net::text, cs.company_id
+        FROM task_scope ts
+        JOIN company_scope cs ON cs.company_id = ts.company_id
+        WHERE ts.kind = 'company' AND ts.approved_by_operator = TRUE
+          AND cs.kind IN ('ip', 'cidr') AND cs.net IS NOT NULL
+          AND cs.approved_by_operator = TRUE
+        ON CONFLICT DO NOTHING;
+    END IF;
+END $$;
 
 -- =====================================================================
 -- E. Agents / 提示词模板 / 变量目录
@@ -2328,6 +2400,27 @@ $$;
 
 -- Opt-in asset target gate. false keeps every existing task and conversation unchanged.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS target_gate BOOLEAN NOT NULL DEFAULT false;
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'tasks'
+          AND column_name = 'target_gate_opt_out'
+    ) THEN
+        ALTER TABLE tasks ADD COLUMN target_gate_opt_out BOOLEAN NOT NULL DEFAULT false;
+        UPDATE tasks t
+        SET target_gate = TRUE
+        WHERE t.target_gate = FALSE
+          AND t.target_gate_opt_out = FALSE
+          AND t.deleted_at IS NULL
+          AND t.status NOT IN ('done', 'failed', 'timeout')
+          AND (
+              EXISTS (SELECT 1 FROM task_scope ts WHERE ts.task_id = t.id)
+              OR EXISTS (SELECT 1 FROM task_intercept_rules tir WHERE tir.task_id = t.id)
+          );
+    END IF;
+END $$;
 -- Per-intent round-robin over the task LLM chain. Default off: workers stay on the active head.
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS llm_rotate BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE conversations ADD COLUMN IF NOT EXISTS target_gate BOOLEAN NOT NULL DEFAULT false;

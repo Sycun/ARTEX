@@ -1093,6 +1093,15 @@ export async function mockHandle<T>(method: string, rawPath: string, body?: Body
 }
 
 function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Record<string, unknown>): unknown {
+  if (m === "GET" && path === "/target-gate/posture") {
+    const unfinished = mockTasks.filter((item) => !["done", "failed", "timeout"].includes(item.status));
+    const ungated = unfinished.filter((item) => !item.target_gate).length;
+    return {
+      ungated_unfinished_tasks: ungated,
+      explicit_opt_out_tasks: 0,
+      observed_at: new Date().toISOString(),
+    };
+  }
   const task = q.get("task") ?? undefined;
   if (seg[0] === "tasks" && seg[2] === "files") {
     if (!mockTasks.some((item) => item.id === seg[1] || mockTaskAssetID(item.id) === Number(seg[1])))

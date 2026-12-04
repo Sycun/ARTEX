@@ -268,8 +268,32 @@ export function uiLocaleHeader(): Record<string, string> {
   return { "X-Artex-Locale": resolveLocale(stored) };
 }
 
+export const TARGET_GATE_POSTURE_REFRESH_EVENT = "artex:target-gate-posture-refresh";
+
+function changesTargetGatePosture(method: string | undefined, path: string): boolean {
+  const m = method?.toUpperCase();
+  if (m === "POST" && path === "/tasks") return true;
+  if (m === "PATCH" && /^\/tasks\/[^/]+$/.test(path)) return true;
+  if (m === "DELETE" && /^\/tasks\/[^/]+$/.test(path)) return true;
+  if (m === "PATCH" && /^\/tasks\/[^/]+\/goals\/[^/]+$/.test(path)) return true;
+  if (m === "POST") {
+    return (
+      /^\/tasks\/[^/]+\/(?:control|goals)$/.test(path) ||
+      /^\/tasks\/[^/]+\/intents\/(?:[^/]+\/rerun|rerun-blocked)$/.test(path) ||
+      /^\/exploration\/findings\/[^/]+\/deepen$/.test(path)
+    );
+  }
+  return false;
+}
+
 export async function http<T>(path: string, init?: RequestInit): Promise<T> {
-  if (MOCK) return mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
+  if (MOCK) {
+    const result = await mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
+    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && changesTargetGatePosture(init?.method, path)) {
+      window.dispatchEvent(new Event(TARGET_GATE_POSTURE_REFRESH_EVENT));
+    }
+    return result;
+  }
   const enterprise = auth.hasEnterpriseSession();
   const token = getToken();
   const r = await apiFetch(`/api${path}`, {
@@ -304,6 +328,9 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
       window.location.href = "/login";
     }
     throw new ApiError(message, code, params, r.status);
+  }
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && changesTargetGatePosture(init?.method, path)) {
+    window.dispatchEvent(new Event(TARGET_GATE_POSTURE_REFRESH_EVENT));
   }
   if (r.status === 204) return undefined as T;
   return r.json();
@@ -461,7 +488,14 @@ export const api = {
     http<{
       version: string;
       build?: { version: string; commit?: string; go_version?: string; build_time?: string; modified?: boolean };
+      isolation?: { mode: "isolated" | "degraded"; reason?: string };
     }>("/version", { cache: "no-store" }),
+  targetGatePosture: (signal?: AbortSignal) =>
+    http<{
+      ungated_unfinished_tasks: number;
+      explicit_opt_out_tasks: number;
+      observed_at: string;
+    }>("/target-gate/posture", { signal, cache: "no-store" }),
   browserStatus: () => get<SharedBrowserStatus>("/browser/status").then((s) => ({ ...s, tabs: arr(s.tabs) })),
   browserStart: (body?: { task_id?: number; session_id?: string }) => post<SharedBrowserStatus>("/browser/start", body),
   browserControl: (action: SharedBrowserAction, target?: string) =>

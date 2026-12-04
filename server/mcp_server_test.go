@@ -533,11 +533,11 @@ func TestMCPServerPostgresEndToEnd(t *testing.T) {
 	// Company scope attributes by registrable domain, so each company owns its own.
 	inRoot, outRoot := "mcp-in-"+suffix+".com", "mcp-out-"+suffix+".org"
 	inScope, outOfScope := "app."+inRoot, "app."+outRoot
-	allowedID, _, _, _, _, err := m.pg.Companies().CreateCompanyWithScope("mcp-allowed-"+suffix, "", []db.ScopeInput{{Value: inRoot}}, "test")
+	allowedID, _, _, _, _, err := m.pg.Companies().CreateCompanyWithScope("mcp-allowed-"+suffix, "", []db.ScopeInput{{Value: inRoot}}, "test", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	otherID, _, _, _, _, err := m.pg.Companies().CreateCompanyWithScope("mcp-other-"+suffix, "", []db.ScopeInput{{Value: outRoot}}, "test")
+	otherID, _, _, _, _, err := m.pg.Companies().CreateCompanyWithScope("mcp-other-"+suffix, "", []db.ScopeInput{{Value: outRoot}}, "test", true)
 	if err != nil {
 		t.Fatal(err)
 	}

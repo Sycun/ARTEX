@@ -14,6 +14,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -93,8 +94,11 @@ func retryableWorkerModelError(reason harness.TerminalReason, err error) bool {
 // (re)installed at runtime (LLM configured from the UI); the loops always run
 // but idle until an LLM is set.
 type Engine struct {
-	m        *Manager
-	debounce time.Duration
+	sandboxClient  SandboxClient
+	sandboxMode    string
+	sandboxDataDir string
+	m              *Manager
+	debounce       time.Duration
 
 	bc       *Broadcaster                   // live activity pub/sub (SSE)
 	stateful *intercept.StatefulTargetGuard // in-process mutation leases; not shared across worker processes
@@ -116,6 +120,7 @@ type Engine struct {
 	// runs under one task-scoped context. Successful deletion cancels that context,
 	// waits for all goroutines, then releases every task-level Engine reference.
 	runtimeMu   sync.Mutex
+	draining    bool
 	runtimes    map[string]*taskRuntime
 	workerPools sync.Map // taskID -> *taskWorkerPool; each pool serializes claims with resizing
 
@@ -172,7 +177,7 @@ type slotAvailability struct {
 
 type taskRuntime struct {
 	ctx    context.Context
-	cancel context.CancelFunc
+	cancel context.CancelCauseFunc
 	wg     sync.WaitGroup
 }
 
@@ -190,11 +195,60 @@ func (e *Engine) nextPlannerRound(taskID string) int {
 	return n
 }
 
+// SetSandbox configures the runner client and mode used by the engine.
+func (e *Engine) SetSandbox(client SandboxClient, mode, dataDir string) {
+	e.sandboxClient = client
+	e.sandboxMode = mode
+	e.sandboxDataDir = dataDir
+}
+
+func (e *Engine) killSandboxTask(taskID string) {
+	if e.sandboxClient == nil || e.sandboxMode != sandbox.ModeRequired {
+		return
+	}
+	kctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := e.sandboxClient.Kill(kctx, taskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
+		log.Printf("[sandbox] kill task %s: %v", taskID, err)
+	}
+}
+
+func (e *Engine) withTaskSandbox(ctx context.Context, taskID string) context.Context {
+	if e.sandboxMode != sandbox.ModeRequired {
+		return ctx
+	}
+	var pg *db.DB
+	if e.m != nil {
+		pg = e.m.pg
+	}
+	return agent.WithSandboxRunInfo(ctx, taskSandboxRunInfo(pg, e.sandboxDataDir, taskID))
+}
+
+func (e *Engine) taskTargetScope(taskID string, wait time.Duration) (intercept.TargetScope, bool) {
+	if e.m == nil || e.m.pg == nil || e.m.interceptor == nil {
+		return intercept.TargetScope{}, false
+	}
+	id, err := strconv.ParseInt(taskID, 10, 64)
+	if err != nil || id <= 0 {
+		return intercept.TargetScope{}, false
+	}
+	pg := e.m.pg
+	return intercept.TargetScope{
+		TaskID:      taskID,
+		Enabled:     func() bool { on, _ := pg.TaskTargetGate(id); return on },
+		WaitBound:   wait,
+		Interceptor: e.m.interceptor,
+	}, true
+}
+
 // Pause stops a task: marks it paused AND cancels any in-flight planner/worker run
 // for it (a long worker.Execute would otherwise keep going until it finishes).
 func (e *Engine) Pause(taskID string, cause error) {
 	e.paused.Store(taskID, true)
 	e.cancelExec(taskID, cause)
+	if e.sandboxMode == sandbox.ModeRequired {
+		e.killSandboxTask(taskID)
+	}
 }
 
 // BeginDelete installs an execution barrier before task data/files are removed.
@@ -210,6 +264,9 @@ func (e *Engine) BeginDelete(taskID string) bool {
 	e.paused.Store(taskID, true)
 	e.deleteMu.Unlock()
 	e.cancelExec(taskID, agent.AbortTaskDeleted)
+	if e.sandboxMode == sandbox.ModeRequired {
+		e.killSandboxTask(taskID)
+	}
 	return true
 }
 
@@ -241,9 +298,12 @@ func (e *Engine) IsDeleting(taskID string) bool {
 func (e *Engine) registerTaskRoutines(parent context.Context, taskID string, count int) *taskRuntime {
 	e.runtimeMu.Lock()
 	defer e.runtimeMu.Unlock()
+	if e.draining {
+		return nil
+	}
 	rt := e.runtimes[taskID]
 	if rt == nil {
-		ctx, cancel := context.WithCancel(parent)
+		ctx, cancel := context.WithCancelCause(parent)
 		rt = &taskRuntime{ctx: ctx, cancel: cancel}
 		e.runtimes[taskID] = rt
 	}
@@ -252,10 +312,65 @@ func (e *Engine) registerTaskRoutines(parent context.Context, taskID string, cou
 }
 
 func runTaskRoutine(rt *taskRuntime, fn func(context.Context)) {
+	if rt == nil {
+		return
+	}
 	go func() {
 		defer rt.wg.Done()
 		fn(rt.ctx)
 	}()
+}
+
+// Wait blocks until the task goroutines registered at the moment of the call,
+// and every admitted task operation, have finished, or until ctx ends.
+func (e *Engine) Wait(ctx context.Context) error {
+	if e == nil {
+		return nil
+	}
+	e.deleteMu.Lock()
+	e.runtimeMu.Lock()
+	e.draining = true
+	groups := make([]*sync.WaitGroup, 0, len(e.runtimes))
+	for _, rt := range e.runtimes {
+		if rt == nil {
+			continue
+		}
+		if rt.cancel != nil {
+			rt.cancel(agent.AbortShutdown)
+		}
+		groups = append(groups, &rt.wg)
+	}
+	e.runtimeMu.Unlock()
+	e.deleteMu.Unlock()
+	for _, wg := range groups {
+		if err := waitGroup(ctx, wg); err != nil {
+			return err
+		}
+	}
+	for e.inflightTotal() > 0 {
+		timer := time.NewTimer(20 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+	return nil
+}
+
+func waitGroup(ctx context.Context, wg *sync.WaitGroup) error {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // StopTask permanently stops every long-lived goroutine and removes all Engine
@@ -267,10 +382,11 @@ func (e *Engine) StopTask(taskID string) {
 	e.deleteMu.Unlock()
 
 	e.cancelExec(taskID, agent.AbortTaskDeleted)
+	e.killSandboxTask(taskID)
 	e.runtimeMu.Lock()
 	rt := e.runtimes[taskID]
 	if rt != nil {
-		rt.cancel()
+		rt.cancel(agent.AbortTaskDeleted)
 	}
 	e.runtimeMu.Unlock()
 	if rt != nil {
@@ -859,6 +975,33 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
 func (e *Engine) Run(ctx context.Context, t *Task) {
+	if e.sandboxMode == sandbox.ModeRequired {
+		if e.sandboxClient == nil {
+			log.Printf("[sandbox] refusing to start task %s: runner client unavailable (ARTEX_SANDBOX=required)", t.ID)
+			e.paused.Store(t.ID, true)
+			return
+		}
+		hctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		h, err := e.sandboxClient.Health(hctx)
+		cancel()
+		if err != nil || !h.OK || !h.Docker {
+			log.Printf("[sandbox] refusing to start task %s: runner unavailable (err=%v ok=%v docker=%v)", t.ID, err, h.OK, h.Docker)
+			e.paused.Store(t.ID, true)
+			if t.Store != nil {
+				_, _ = t.Store.AppendActivity(db.Activity{
+					Kind:    "system",
+					IsError: true,
+					Summary: "sandbox runner unavailable (ARTEX_SANDBOX=required): task paused, no local fallback",
+				})
+			}
+			return
+		}
+	} else if e.sandboxMode == sandbox.ModeOff && t.Store != nil {
+		_, _ = t.Store.AppendActivity(db.Activity{
+			Kind:    "system",
+			Summary: "sandbox=off: task running without container sandbox (ARTEX_SANDBOX=off)",
+		})
+	}
 	e.deleteMu.Lock()
 	if e.IsDeleting(t.ID) {
 		e.deleteMu.Unlock()
@@ -876,9 +1019,26 @@ func (e *Engine) Run(ctx context.Context, t *Task) {
 		atomic.AddInt64(e.inflightCounter(t.ID), 1)
 	}
 	rt := e.registerTaskRoutines(ctx, t.ID, 1)
+	if rt == nil {
+		if needsRecovery {
+			e.recovering.Delete(t.ID)
+			e.decInflight(t.ID)
+		}
+		e.started.Delete(t.ID)
+		e.deleteMu.Unlock()
+		return
+	}
 	pool := &taskWorkerPool{runtime: rt, task: t, loops: make(map[string]*workerSlotRuntime)}
 	e.workerPools.Store(t.ID, pool)
 	e.deleteMu.Unlock()
+	if e.sandboxMode == sandbox.ModeRequired && e.m != nil && t.Store != nil {
+		if tid, perr := strconv.ParseInt(t.ID, 10, 64); perr == nil {
+			if msg := emptyEgressScopeWarning(e.m.pg, tid, taskSandboxRunInfo(e.m.pg, e.sandboxDataDir, t.ID)); msg != "" {
+				log.Printf("[sandbox] task %s: %s", t.ID, msg)
+				_, _ = t.Store.AppendActivity(db.Activity{Kind: "system", IsError: true, Summary: msg})
+			}
+		}
+	}
 	if !needsRecovery {
 		e.touch(t.ID)
 		runTaskRoutine(rt, func(loopCtx context.Context) { e.plannerLoop(loopCtx, t) })
@@ -1112,6 +1272,10 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		e.BeginLLMCall(t.ID)
 		planCtx := intercept.WithStatefulGuard(ectx, e.stateful)
 		planCtx = intercept.WithStatefulActor(planCtx, t.ID, 0)
+		if scope, ok := e.taskTargetScope(t.ID, intercept.DefaultTargetWaitBound); ok {
+			planCtx = intercept.WithTargetScope(planCtx, scope)
+		}
+		planCtx = e.withTaskSandbox(planCtx, t.ID)
 		met, reason, err := planner.Plan(planCtx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, emit)
 		e.EndLLMCall(t.ID)
 		lastRoundEnd = time.Now()
@@ -1296,16 +1460,10 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	workCtx = intercept.WithTaskContext(workCtx, t.ID, label, taskEmit)
 	workCtx = intercept.WithStatefulGuard(workCtx, e.stateful)
 	workCtx = intercept.WithStatefulActor(workCtx, t.ID, intent.ID)
-	if id, err := strconv.ParseInt(t.ID, 10, 64); err == nil {
-		if on, err := e.m.pg.TaskTargetGate(id); err == nil && on && e.m.interceptor != nil {
-			workCtx = intercept.WithTargetScope(workCtx, intercept.TargetScope{
-				TaskID:      t.ID,
-				Enabled:     func() bool { return true },
-				WaitBound:   intercept.DefaultTargetWaitBound,
-				Interceptor: e.m.interceptor,
-			})
-		}
+	if scope, ok := e.taskTargetScope(t.ID, intercept.DefaultTargetWaitBound); ok {
+		workCtx = intercept.WithTargetScope(workCtx, scope)
 	}
+	workCtx = e.withTaskSandbox(workCtx, t.ID)
 	// nudges 有意建在 model_error 重跑循环之外:空转续跑的上限是「这条意图」的总量，
 	// 重跑一轮不该把额度清零重来。
 	workCtx, meter := e.budgetIntent(workCtx, t.ID)
@@ -1556,7 +1714,7 @@ func taskExecutionPaused(cause error) bool {
 	}
 	switch abort.Code {
 	case "paused_by_schedule", "paused_by_user", "paused_by_orchestrator", "paused_by_proxy", "paused_on_reload", "paused_race_guard",
-		"queued_for_admission", "llm_unavailable_queued", "task_deleted":
+		"queued_for_admission", "llm_unavailable_queued", "sandbox_unavailable", "task_deleted":
 		return true
 	default:
 		return false

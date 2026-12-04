@@ -196,7 +196,7 @@ func (s *Server) admitTaskWhenScheduledWithGenerationChecked(t *Task, mode strin
 		if isTerminalStatus(lifecycle.Status) {
 			return false, fmt.Errorf("终态任务不能执行继续")
 		}
-		if !lifecycle.Paused {
+		if !lifecycle.Paused && (!s.engine.IsPaused(t.ID) || lifecycle.Queued) {
 			return false, fmt.Errorf("仅已暂停的任务可以继续")
 		}
 		if requiredReason != "" && lifecycle.PauseReason != requiredReason {

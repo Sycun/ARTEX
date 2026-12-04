@@ -131,6 +131,9 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 				if pauseCause == agent.AbortPausedByProxy {
 					reason = "paused_by_proxy"
 				}
+				if pauseCause == agent.AbortSandboxUnavailable {
+					reason = "sandbox_unavailable"
+				}
 				if _, err := s.m.pg.Exec(`UPDATE tasks SET schedule_paused=false, pause_reason=$2 WHERE id=$1`, t.ID, reason); err != nil {
 					return out, err
 				}
@@ -177,13 +180,17 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		if pauseCause == agent.AbortPausedByProxy {
 			reason = "paused_by_proxy"
 		}
+		if pauseCause == agent.AbortSandboxUnavailable {
+			reason = "sandbox_unavailable"
+		}
 		if err := s.m.ApplyTaskPauseOriginReason(t.ID, reason, pauseCause == agent.AbortPausedBySchedule); err != nil {
-			// Do not compensate over a proxy pause that may have committed while
-			// this control request was failing. The persisted reason is the source
-			// of truth for which Engine barrier must remain installed.
+			// Do not compensate over a proxy pause or sandbox safety pause.
 			stillProxyPaused := t.lifecycleSnapshot().PauseReason == "paused_by_proxy"
-			if !stillProxyPaused && !wasEnginePaused && !wasQueued {
+			if !stillProxyPaused && !wasEnginePaused && !wasQueued && !errors.Is(pauseCause, agent.AbortSandboxUnavailable) {
 				s.engine.Resume(t)
+			}
+			if errors.Is(pauseCause, agent.AbortSandboxUnavailable) {
+				s.cancelTaskChat(t.ID, pauseCause)
 			}
 			return out, err
 		}

@@ -120,7 +120,7 @@ type assetInputItem struct {
 
 // triggerEnrichment starts DNS resolution for a domain and an HTTP probe for
 // a service URL. A nil engine, or an asset that was not persisted, is a no-op.
-func (t *ToolSet) triggerEnrichment(typ string, id int64, item assetInputItem) {
+func (t *ToolSet) triggerEnrichment(ctx context.Context, typ string, id int64, item assetInputItem) {
 	if t.enrich == nil || id <= 0 {
 		return
 	}
@@ -131,7 +131,7 @@ func (t *ToolSet) triggerEnrichment(typ string, id int64, item assetInputItem) {
 		}
 	case "service":
 		if raw := strings.TrimSpace(item.URL); raw != "" {
-			t.enrich.ProbeSite(id, raw)
+			t.enrich.ProbeSite(context.WithoutCancel(ctx), id, raw)
 		}
 	}
 }
@@ -373,7 +373,7 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 				results = append(results, result{Index: i, ID: id, Type: typ})
 				t.writes.Assets++
 				t.anchorOwner(id)
-				t.triggerEnrichment(typ, id, item)
+				t.triggerEnrichment(ctx, typ, id, item)
 				if taskID > 0 {
 					var sourceNodeID *int64
 					if t.ownerNode > 0 {
@@ -443,7 +443,9 @@ func (t *ToolSet) addCompanyScope() actool.CoreTool {
 				return actool.Errorf("创建/获取公司失败: " + err.Error()), nil
 			}
 			lines := splitLines(a.Scope)
-			added, skipped, invalid, errMsgs := t.cs.AddScope(companyID, lines, a.Reason)
+			// Agent-written rules attribute assets but are never copied into a
+			// task's sandbox egress by an operator company approval.
+			added, skipped, invalid, errMsgs := t.cs.AddScope(companyID, lines, a.Reason, false)
 			out := map[string]any{
 				"company_id": companyID,
 				"added":      added,

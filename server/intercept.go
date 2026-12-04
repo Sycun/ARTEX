@@ -19,6 +19,7 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/intercept/jev"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -532,8 +533,14 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true})
+	resp := map[string]any{"ok": true}
+	if req.Decision == "allowed" && s.sandboxMode == sandbox.ModeRequired {
+		resp["sandbox_egress_note"] = sandboxGateApprovalNote
+	}
+	writeJSON(w, 200, resp)
 }
+
+const sandboxGateApprovalNote = "Target-gate approval clears the tool approval gate only; in ARTEX_SANDBOX=required mode, worker egress still requires an operator-approved Task Scope entry (POST /api/tasks/{id}/scope) or task allow rule."
 
 // --- tool-config (全局工具拦截范围) ---
 

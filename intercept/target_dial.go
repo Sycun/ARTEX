@@ -58,6 +58,17 @@ func PinnedDialer(toolName string, scoped bool) func(ctx context.Context, networ
 	}
 }
 
+// PinnedDialerDirect is PinnedDialer for a connection ARTEX opens itself to a
+// named hop, such as a custom HTTP tool's own proxy. The hop is not behind the
+// proxy: the dial is checked and opened on the addresses the decision compared,
+// so a pin for its name cannot be satisfied by a name that later rebinds.
+func PinnedDialerDirect(toolName string) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	dial := PinnedDialer(toolName, true)
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return dial(WithDirectHop(ctx), network, addr)
+	}
+}
+
 // GateOn reports whether ctx carries a target scope whose gate is on.
 func GateOn(ctx context.Context) bool {
 	_, on := renderedScope(ctx)
@@ -107,6 +118,10 @@ func (i *Interceptor) dialTarget(ctx context.Context, scope TargetScope, toolNam
 	case coverDerived, coverNameOnly:
 		return i.baseDialer()(ctx, network, addr)
 	default:
+		// coverScope lands here off-proxy: the grant covers the name, but the
+		// connection is still bound to the addresses the decision compared,
+		// as for an address-pinned cover. Behind a proxy the check records
+		// the cover as name-only and the proxy chooses the address.
 		return i.dialAddrs(ctx, network, ct.ips, t.Port)
 	}
 }
@@ -346,6 +361,8 @@ func (i *Interceptor) resolveTargetUDP4(ctx context.Context, scope TargetScope, 
 	case coverDerived, coverNameOnly:
 		return resolvePlainUDP4(ctx, addr)
 	default:
+		// A grant cover resolves like a pin: the datagram destination comes
+		// from the addresses the decision compared.
 		return firstIPv4UDPAddr(ct.ips, t.Port)
 	}
 }

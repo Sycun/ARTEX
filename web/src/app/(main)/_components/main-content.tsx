@@ -19,6 +19,7 @@ import { AccountSwitcher } from "./sidebar/account-switcher";
 import { LayoutControls } from "./sidebar/layout-controls";
 import { SearchDialog } from "./sidebar/search-dialog";
 import { ThemeSwitcher } from "./sidebar/theme-switcher";
+import { TargetGatePostureBanner } from "./target-gate-posture-banner";
 import { UpdateBadge } from "./update-badge";
 
 // 任务详情页保持原样：它自带头部/Tabs 与内边距，这里不再叠加全局头部和 padding。
@@ -49,6 +50,7 @@ function MainContentInner({ children }: { children: ReactNode }) {
   const currentUser = useCurrentUser();
   const pathname = usePathname();
   const [version, setVersion] = useState("");
+  const [degraded, setDegraded] = useState<string | null>(null);
 
   useEffect(() => {
     api
@@ -57,16 +59,36 @@ function MainContentInner({ children }: { children: ReactNode }) {
         const v = (h.version ?? "").replace(/^v(?=\d)/, "");
         const commit = h.build?.commit ?? "";
         setVersion(v === "dev" && commit ? `${v} (${commit.slice(0, 7)})` : v);
+        setDegraded(h.isolation?.mode === "degraded" ? (h.isolation.reason ?? "") : null);
       })
       .catch(() => setVersion(""));
   }, []);
 
+  const isolationBanner =
+    degraded !== null ? (
+      <div
+        role="alert"
+        title={degraded}
+        className="flex shrink-0 items-center justify-center gap-2 border-destructive/40 border-b bg-destructive/10 px-4 py-1 text-destructive text-xs"
+      >
+        {t("posture.isolationDegraded")}
+      </div>
+    ) : null;
+
   if (isFullBleed(pathname)) {
-    return <>{children}</>;
+    return (
+      <>
+        {isolationBanner}
+        <TargetGatePostureBanner />
+        {children}
+      </>
+    );
   }
 
   return (
     <>
+      {isolationBanner}
+      <TargetGatePostureBanner />
       <header
         className={cn(
           "flex h-12 shrink-0 items-center gap-2 border-b transition-[width,height] ease-linear group-has-data-[collapsible=icon]/sidebar-wrapper:h-12",

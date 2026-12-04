@@ -564,7 +564,11 @@ func (s *Server) runConversationWithActor(c *db.Conversation, msg, busyKey strin
 	if len(userMessage) == 1 {
 		ctx = intercept.WithReviewContext(ctx, "", intercept.ReviewBackground{Source: intercept.BackgroundUserMessage, Text: userMessage[0]})
 	}
-	go s.runConversationTurn(ctx, cancel, c, msg, busyKey)
+	s.conversationWG.Add(1)
+	go func() {
+		defer s.conversationWG.Done()
+		s.runConversationTurn(ctx, cancel, c, msg, busyKey)
+	}()
 }
 
 // runConversationSync runs ONE agent turn on a conversation and BLOCKS until the
@@ -576,6 +580,8 @@ func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey, outputLan
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
 	ctx = agent.WithOutputLang(ctx, outputLang)
 	ctx = agent.WithSourceTasks(ctx, sourceTaskIDs)
+	s.conversationWG.Add(1)
+	defer s.conversationWG.Done()
 	s.runConversationTurn(ctx, cancel, c, msg, busyKey)
 }
 
@@ -585,10 +591,11 @@ func (s *Server) conversationRunContext(id int64, busyKey string) (context.Conte
 	// Per-run cancellable context so a manual stop (pgStopConversation) can abort
 	// just this session. Registered under chatMu so the stop handler can find it.
 	base := intercept.WithConvID(s.ctx, id)
-	if on, err := s.m.pg.ConversationTargetGate(id); err == nil && on && s.m.interceptor != nil {
+	if s.m != nil && s.m.pg != nil && s.m.interceptor != nil {
+		pg := s.m.pg
 		base = intercept.WithTargetScope(base, intercept.TargetScope{
 			ConversationID: id,
-			Enabled:        func() bool { return true },
+			Enabled:        func() bool { on, _ := pg.ConversationTargetGate(id); return on },
 			WaitBound:      intercept.DefaultTargetWaitBound,
 			Interceptor:    s.m.interceptor,
 		})
@@ -669,6 +676,13 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 			if !started {
 				return
 			}
+			sandboxCtx, cleanup, err := s.retestSandboxContext(ctx, r)
+			if err != nil {
+				finishReason = err.Error()
+				return
+			}
+			ctx = sandboxCtx
+			defer cleanup()
 		}
 	}
 	if ctx.Err() != nil {

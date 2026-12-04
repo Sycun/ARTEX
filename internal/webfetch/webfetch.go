@@ -36,9 +36,13 @@ func New(cfg actool.WebFetchConfig) actool.CoreTool {
 
 const maxFetchBytes = 2 << 20 // 2 MiB
 
-// newFetchClient returns an HTTP client honoring the proxy / TLS config.
+// newFetchClient returns an HTTP client honoring the proxy / TLS / dial / redirect config.
 func newFetchClient(cfg actool.WebFetchConfig) *http.Client {
 	tr := &http.Transport{}
+	if cfg.DialContext != nil {
+		tr.DialContext = cfg.DialContext
+		tr.DisableKeepAlives = true
+	}
 	if cfg.Proxy != "" {
 		if pu, err := url.Parse(cfg.Proxy); err == nil {
 			tr.Proxy = http.ProxyURL(pu)
@@ -60,7 +64,7 @@ func newFetchClient(cfg actool.WebFetchConfig) *http.Client {
 			}
 		}
 	}
-	return &http.Client{Transport: tr}
+	return &http.Client{Transport: tr, CheckRedirect: cfg.CheckRedirect}
 }
 
 // proxyLikelyErr reports whether a fetch error is the kind a recording/MITM proxy
@@ -128,8 +132,12 @@ func webFetchRunner(cfg actool.WebFetchConfig) func(context.Context, json.RawMes
 	// it bypasses the configured proxy so a recording/MITM hiccup doesn't fail an
 	// otherwise-reachable URL. nil when no proxy is configured (nothing to bypass).
 	var direct *http.Client
-	if cfg.Proxy != "" {
-		direct = newFetchClient(actool.WebFetchConfig{InsecureTLS: cfg.InsecureTLS})
+	if cfg.Proxy != "" && !cfg.DisableDirectRetry {
+		direct = newFetchClient(actool.WebFetchConfig{
+			InsecureTLS:   cfg.InsecureTLS,
+			CheckRedirect: cfg.CheckRedirect,
+			DialContext:   cfg.DialContext,
+		})
 	}
 	return func(ctx context.Context, input json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
 		var in struct {

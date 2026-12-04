@@ -3,13 +3,16 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,9 +21,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/egress"
+	"github.com/Autumn-27/artex/guard"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/internal/httpidentity"
 	"github.com/Autumn-27/artex/internal/toolguard"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -68,6 +76,12 @@ func (s *Server) pgCreateCustomTool(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "http 工具必须提供参数 JSON Schema(不能留空)")
 		return
 	}
+	if req.Kind == "http" {
+		if err := validateHTTPToolExecRaw(req.Exec); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+	}
 	if exist, _ := pg.GetTool(req.Key); exist != nil {
 		writeErr(w, 409, "该 key 已存在(内置或自定义工具)")
 		return
@@ -109,6 +123,12 @@ func (s *Server) pgUpdateCustomTool(w http.ResponseWriter, r *http.Request) {
 	if req.Kind == "http" && !hasSchemaProps(req.Schema) {
 		writeErr(w, 400, "http 工具必须提供参数 JSON Schema(不能留空)")
 		return
+	}
+	if req.Kind == "http" {
+		if err := validateHTTPToolExecRaw(req.Exec); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
 	}
 	if err := pg.UpdateCustomTool(&db.Tool{
 		Key: key, Description: req.Description, Schema: req.Schema, Agents: req.Agents,
@@ -166,11 +186,11 @@ func (s *Server) pgTestCustomTool(w http.ResponseWriter, r *http.Request) {
 	var res actool.Result
 	switch req.Kind {
 	case "command":
-		res, _ = s.runCommandTool(ctx, req.Exec, params, tc)
+		res, _ = s.runCommandTool(ctx, "test", req.Exec, params, tc)
 	case "script":
 		res, _ = s.runScriptTool(ctx, "test", req.Exec, params, tc)
 	case "http":
-		res, _ = s.runHTTPTool(ctx, req.Exec, params, tc)
+		res, _ = s.runHTTPTool(ctx, "test", req.Exec, params, tc)
 	case "shell":
 		writeErr(w, 400, "shell 类型工具是 bash 环境声明，无可执行内容")
 		return
@@ -278,11 +298,11 @@ func (s *Server) buildCustomTool(t *db.Tool) actool.CoreTool {
 		}
 		switch kind {
 		case "command":
-			return s.runCommandTool(ctx, execRaw, params, tc)
+			return s.runCommandTool(ctx, key, execRaw, params, tc)
 		case "script":
 			return s.runScriptTool(ctx, key, execRaw, params, tc)
 		case "http":
-			return s.runHTTPTool(ctx, execRaw, params, tc)
+			return s.runHTTPTool(ctx, key, execRaw, params, tc)
 		default:
 			return actool.Errorf("未知自定义工具类型: " + kind), nil
 		}
@@ -331,21 +351,56 @@ func ensureSchema(raw json.RawMessage) map[string]any {
 
 // ---------- command:渲染命令 → 复用 Bash 底层 run ----------
 
-func (s *Server) runCommandTool(ctx context.Context, execRaw json.RawMessage, params map[string]any, tc *actool.ToolContext) (actool.Result, error) {
+func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.RawMessage, params map[string]any, tc *actool.ToolContext) (actool.Result, error) {
 	var spec commandExec
 	_ = json.Unmarshal(execRaw, &spec)
 	if strings.TrimSpace(spec.Command) == "" {
 		return actool.Errorf("command 为空"), nil
 	}
 	cmd := renderTemplate(spec.Command, params, shellQuote)
-	// 复用受资源上限保护的 Bash 底层 run：自动继承安全 floor / 内存与超时限制 /
-	// 代理 env / 输出溢出。工具与 Bash 平级、共用底层，不经过 Bash 这个工具让模型调。
+	if res := intercept.GateRenderedCommand(ctx, key, cmd); res.Code != "" {
+		return actool.Errorf(guard.TargetBlockMessage(res)), nil
+	}
+	if err := intercept.CheckStatefulTool(ctx, key, nil, cmd, ""); err != nil {
+		return actool.Errorf(err.Error()), nil
+	}
 	payload := map[string]any{"command": cmd}
 	if spec.TimeoutMs > 0 {
 		payload["timeout_ms"] = spec.TimeoutMs
 	}
 	bashIn, _ := json.Marshal(payload)
-	return toolguard.NewBash().Call(ctx, bashIn, tc)
+	var (
+		res actool.Result
+		err error
+	)
+	if agent.SandboxRequired() {
+		workDir := ""
+		var env []string
+		if tc != nil {
+			workDir = tc.WorkingDir
+			env = tc.Env
+		}
+		sresp, serr := agent.ExecInSandbox(ctx, []string{"bash", "-c", cmd}, workDir, spec.TimeoutMs, env)
+		if serr != nil {
+			res = actool.Errorf(fmt.Sprintf("sandbox command tool failed (ARTEX_SANDBOX=required, no local fallback): %v", serr))
+		} else {
+			out := sresp.Stdout
+			if sresp.Stderr != "" {
+				out += "\n" + sresp.Stderr
+			}
+			if sresp.ExitCode != 0 || sresp.TimedOut {
+				res = actool.Errorf(fmt.Sprintf("%s\n\n[exit code %d]", actool.Capture(tc, out), sresp.ExitCode))
+			} else {
+				res = actool.Text(actool.Capture(tc, out))
+			}
+		}
+	} else {
+		res, err = toolguard.NewBash().Call(ctx, bashIn, tc)
+	}
+	if err == nil && !res.IsError {
+		intercept.RecordStatefulReadOnly(ctx, key, nil, cmd, "")
+	}
+	return res, err
 }
 
 // ---------- script(仅 Python):临时文件 + stdin JSON + env ----------
@@ -356,11 +411,14 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 	if strings.TrimSpace(spec.Code) == "" {
 		return actool.Errorf("script code 为空"), nil
 	}
-	interp := s.pythonInterpreter()
-	if interp == "" {
-		return actool.Errorf("未配置且未检测到 python 解释器(在系统配置里设置)"), nil
+	rawParams, _ := json.Marshal(params)
+	if err := intercept.CheckStatefulTool(ctx, key, rawParams, spec.Code, ""); err != nil {
+		return actool.Errorf(err.Error()), nil
 	}
-	workDir := s.m.dir
+	workDir := ""
+	if s.m != nil {
+		workDir = s.m.dir
+	}
 	var sessionEnv []string
 	if tc != nil {
 		if tc.WorkingDir != "" {
@@ -368,7 +426,30 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 		}
 		sessionEnv = tc.Env
 	}
-	body, err := execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, toolguard.FromEnv().ResolveTimeout(spec.TimeoutMs), s.execPriv)
+	var (
+		body string
+		err  error
+	)
+	if agent.SandboxRequired() {
+		sresp, serr := execScriptInSandbox(ctx, key, spec.Code, rawParams, workDir, spec.TimeoutMs, sessionEnv)
+		if serr != nil {
+			err = fmt.Errorf("sandbox script tool failed (ARTEX_SANDBOX=required, no local fallback): %w", serr)
+		} else {
+			body = sresp.Stdout
+			if sresp.Stderr != "" {
+				body += "\n" + sresp.Stderr
+			}
+			if sresp.ExitCode != 0 || sresp.TimedOut {
+				err = fmt.Errorf("%s\n[exit code %d]", strings.TrimSpace(body), sresp.ExitCode)
+			}
+		}
+	} else {
+		interp := s.pythonInterpreter()
+		if interp == "" {
+			return actool.Errorf("未配置且未检测到 python 解释器(在系统配置里设置)"), nil
+		}
+		body, err = execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, toolguard.FromEnv().ResolveTimeout(spec.TimeoutMs), s.execPriv)
+	}
 	if err != nil {
 		out := actool.Capture(tc, body)
 		if out != "" {
@@ -376,6 +457,7 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 		}
 		return actool.Errorf(out + maskSecrets(err.Error())), nil
 	}
+	intercept.RecordStatefulReadOnly(ctx, key, rawParams, spec.Code, "")
 	return actool.Text(actool.Capture(tc, body)), nil
 }
 
@@ -441,7 +523,7 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 
 // ---------- http:原生请求 + 代理 ----------
 
-func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, params map[string]any, tc *actool.ToolContext) (actool.Result, error) {
+func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMessage, params map[string]any, tc *actool.ToolContext) (actool.Result, error) {
 	var spec httpExec
 	_ = json.Unmarshal(execRaw, &spec)
 	method := strings.ToUpper(strings.TrimSpace(spec.Method))
@@ -451,6 +533,30 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 	rawURL := renderTemplate(spec.URL, params, identity)
 	if strings.TrimSpace(rawURL) == "" {
 		return actool.Errorf("http url 为空"), nil
+	}
+	secretOrigin, originErr := httpToolSecretOrigin(spec, rawURL)
+	if originErr != nil {
+		return actool.Errorf(originErr.Error()), nil
+	}
+	var sbPolicy *sandbox.EgressPolicy
+	if agent.SandboxRequired() {
+		sbPolicy = agent.SandboxEgressPolicy(ctx)
+		if err := sbPolicy.CheckURL(ctx, rawURL); err != nil {
+			return actool.Errorf("sandbox http tool blocked: " + err.Error()), nil
+		}
+	}
+	if res := intercept.GateRenderedURL(ctx, key, rawURL); res.Code != "" {
+		return actool.Errorf(guard.TargetBlockMessage(res)), nil
+	}
+	if sbPolicy == nil {
+		if proxy := s.toolOwnProxy(spec); proxy != "" {
+			if res := intercept.GateRenderedURL(intercept.WithDirectHop(ctx), key, gateProxyURL(proxy)); res.Code != "" {
+				return actool.Errorf(guard.TargetBlockMessage(res)), nil
+			}
+		}
+	}
+	if err := intercept.CheckStatefulTool(ctx, key, nil, rawURL, method); err != nil {
+		return actool.Errorf(err.Error()), nil
 	}
 	var bodyReader io.Reader
 	if spec.Body != "" {
@@ -467,38 +573,187 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 		req.Header.Set(k, renderTemplate(v, params, identity))
 	}
 	client := &http.Client{Timeout: timeoutOr(spec.TimeoutMs, 30000)}
-	if tr := s.httpProxyTransport(spec); tr != nil {
-		client.Transport = tr
+	client.CheckRedirect = intercept.RedirectCheck(key)
+	if sbPolicy != nil {
+		client.CheckRedirect = sandboxHTTPRedirectCheck(sbPolicy, client.CheckRedirect)
 	}
+	if secretOrigin != "" {
+		client.CheckRedirect = secretOriginRedirectCheck(secretOrigin, client.CheckRedirect)
+	}
+	var base http.RoundTripper = http.DefaultTransport
+	tr := s.httpToolTransport(ctx, key, spec)
+	if sbPolicy != nil {
+		tr = sandboxHTTPTransport(tr, sbPolicy)
+	}
+	if tr != nil {
+		base = tr
+	}
+	client.Transport = egress.Current().Transport(key, base)
 	resp, err := client.Do(req)
 	if err != nil {
-		if spec.UseRecordingProxy || strings.TrimSpace(spec.Proxy) == strings.TrimSpace(s.m.GlobalProxy()) {
+		if s.m != nil && (spec.UseRecordingProxy || strings.TrimSpace(spec.Proxy) == strings.TrimSpace(s.m.GlobalProxy())) {
 			s.handleProxyToolFailure(runCtx, err)
 		}
 		return actool.Errorf("请求失败: " + maskSecrets(err.Error())), nil
 	}
 	defer resp.Body.Close()
+	intercept.RecordStatefulReadOnly(ctx, key, nil, rawURL, method)
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	out := map[string]any{"status": resp.StatusCode, "body": string(respBody)}
 	b, _ := json.Marshal(out)
 	return actool.Text(actool.Capture(tc, string(b))), nil
 }
 
+func httpToolHasSecrets(spec httpExec) bool {
+	for _, v := range spec.Headers {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return strings.TrimSpace(spec.Body) != ""
+}
+
+func validateHTTPToolExecRaw(raw json.RawMessage) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	var spec httpExec
+	if json.Unmarshal(raw, &spec) != nil {
+		return errors.New("invalid HTTP tool exec")
+	}
+	if !httpToolHasSecrets(spec) {
+		return nil
+	}
+	if _, ok := fixedHTTPOrigin(spec.URL); !ok {
+		return errors.New("an HTTP tool with stored headers or body needs a fixed origin: the url scheme, host and port cannot contain parameters")
+	}
+	return nil
+}
+
+func httpToolSecretOrigin(spec httpExec, rawURL string) (string, error) {
+	if !httpToolHasSecrets(spec) {
+		return "", nil
+	}
+	fixed, ok := fixedHTTPOrigin(spec.URL)
+	if !ok {
+		return "", errors.New("this HTTP tool sends stored headers or body, so its url must have a fixed scheme, host and port (no parameters)")
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", errors.New("http url is invalid")
+	}
+	rendered, err := canonicalOrigin(u)
+	if err != nil || rendered != fixed {
+		return "", fmt.Errorf("this HTTP tool sends stored headers or body, so the rendered url must stay on %s", fixed)
+	}
+	return fixed, nil
+}
+
+func fixedHTTPOrigin(template string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(template))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "", false
+	}
+	if strings.ContainsAny(u.Scheme, "{}") || strings.ContainsAny(u.Host, "{}") ||
+		(u.User != nil && strings.ContainsAny(u.User.String(), "{}")) {
+		return "", false
+	}
+	origin, err := canonicalOrigin(u)
+	if err != nil {
+		return "", false
+	}
+	return origin, true
+}
+
+func canonicalOrigin(u *url.URL) (string, error) {
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("scheme %q is not http or https", u.Scheme)
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" {
+		return "", errors.New("url has no host")
+	}
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if port != "" {
+		return scheme + "://" + net.JoinHostPort(host, port), nil
+	}
+	if strings.Contains(host, ":") {
+		return scheme + "://[" + host + "]", nil
+	}
+	return scheme + "://" + host, nil
+}
+
+func secretOriginRedirectCheck(origin string, check func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		next, err := canonicalOrigin(req.URL)
+		if err != nil || next != origin {
+			return errors.New("redirect to a different origin refused: this HTTP tool sends stored headers or body")
+		}
+		return check(req, via)
+	}
+}
+
+func sandboxHTTPRedirectCheck(policy *sandbox.EgressPolicy, check func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if err := policy.CheckURL(req.Context(), req.URL.String()); err != nil {
+			return fmt.Errorf("sandbox http tool blocked redirect: %w", err)
+		}
+		return check(req, via)
+	}
+}
+
+func sandboxHTTPTransport(tr *http.Transport, policy *sandbox.EgressPolicy) *http.Transport {
+	if tr == nil {
+		base, ok := http.DefaultTransport.(*http.Transport)
+		if !ok {
+			base = &http.Transport{}
+		}
+		tr = base.Clone()
+		tr.Proxy = nil
+	}
+	tr.DisableKeepAlives = true
+	tr.DialContext = agent.SandboxScopeDialContext("http tool", policy, tr.DialContext)
+	return tr
+}
+
+func (s *Server) httpToolTransport(ctx context.Context, key string, spec httpExec) *http.Transport {
+	if tr := s.httpProxyTransport(spec); tr != nil {
+		if intercept.GateOn(ctx) && !agent.SandboxRequired() && s.toolOwnProxy(spec) != "" {
+			tr.DialContext = intercept.PinnedDialerDirect(key)
+			tr.DisableKeepAlives = true
+		}
+		return tr
+	}
+	if !intercept.GateOn(ctx) {
+		return nil
+	}
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		base = &http.Transport{}
+	}
+	tr := base.Clone()
+	tr.Proxy = nil
+	tr.DialContext = intercept.PinnedDialer(key, true)
+	tr.DisableKeepAlives = true
+	return tr
+}
+
 // httpProxyTransport builds a Transport for the http tool's proxy config, or nil
 // (direct). use_recording_proxy routes through the recording proxy + trusts its CA.
 func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
-	proxyStr := strings.TrimSpace(spec.Proxy)
+	proxyStr := proxyURLString(spec.Proxy)
 	var caFile string
-	if spec.UseRecordingProxy {
-		// ProxyAddr is already a complete URL while capture is enabled, and
-		// returns the configured global proxy URL when capture is off. Keep both
-		// forms intact (including socks5:// and credentials).
+	if spec.UseRecordingProxy && s.m != nil {
 		if s.m.TrafficEnabled() {
-			if addr := s.m.ProxyAddr(); addr != "" {
+			if addr := proxyURLString(s.m.ProxyAddr()); addr != "" {
 				proxyStr = addr
 				caFile = s.m.ProxyCACert()
 			}
-		} else if global := strings.TrimSpace(s.m.GlobalProxy()); global != "" {
+		} else if global := proxyURLString(s.m.GlobalProxy()); global != "" {
 			proxyStr = global
 		}
 	}
@@ -509,9 +764,6 @@ func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
 	if err != nil {
 		return nil
 	}
-	// Go 1.26+ supports http/https/socks5/socks5h in ProxyURL directly,
-	// including proxy userinfo. Keep one code path so existing HTTP tool
-	// behavior and proxy authentication remain unchanged.
 	tr := &http.Transport{Proxy: http.ProxyURL(pu)}
 	if caFile != "" {
 		if pem, err := os.ReadFile(caFile); err == nil {
@@ -524,6 +776,53 @@ func (s *Server) httpProxyTransport(spec httpExec) *http.Transport {
 	return tr
 }
 
+func (s *Server) toolOwnProxy(spec httpExec) string {
+	if spec.UseRecordingProxy && s.m != nil {
+		if tr := s.m.Traffic(); tr != nil && s.m.TrafficEnabled() {
+			return ""
+		}
+		if proxyURLString(s.m.GlobalProxy()) != "" {
+			return ""
+		}
+	}
+	proxy := proxyURLString(spec.Proxy)
+	if proxy == "" {
+		return ""
+	}
+	if _, err := url.Parse(proxy); err != nil {
+		return ""
+	}
+	return proxy
+}
+
+func gateProxyURL(proxy string) string {
+	u, err := url.Parse(proxyWithoutCredentials(proxy))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	if s := strings.ToLower(u.Scheme); (s == "socks5" || s == "socks5h") && u.Port() == "" {
+		u.Host = strings.TrimSuffix(u.Host, ":") + ":1080"
+	}
+	return u.String()
+}
+
+func proxyURLString(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" || strings.Contains(s, "://") {
+		return s
+	}
+	return "http://" + s
+}
+
+func proxyWithoutCredentials(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	u.User = nil
+	return u.String()
+}
+
 // ---------- helpers ----------
 
 func identity(s string) string { return s }
@@ -531,13 +830,47 @@ func identity(s string) string { return s }
 // shellQuote single-quotes a value for safe shell interpolation.
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-// renderTemplate replaces {name} placeholders with each param's rendered value.
+// renderTemplate replaces each {name} (and {{name}}) in the original template in
+// a single pass so inserted parameter values are never rescanned.
 func renderTemplate(tmpl string, params map[string]any, quote func(string) string) string {
-	out := tmpl
-	for k, v := range params {
-		out = strings.ReplaceAll(out, "{"+k+"}", quote(valToStr(v)))
+	var b strings.Builder
+	b.Grow(len(tmpl))
+	for i := 0; i < len(tmpl); {
+		start := strings.IndexByte(tmpl[i:], '{')
+		if start < 0 {
+			b.WriteString(tmpl[i:])
+			break
+		}
+		start += i
+		b.WriteString(tmpl[i:start])
+		if start+1 < len(tmpl) && tmpl[start+1] == '{' {
+			end := strings.Index(tmpl[start+2:], "}}")
+			if end >= 0 {
+				end += start + 2
+				name := tmpl[start+2 : end]
+				if v, ok := params[name]; ok {
+					b.WriteString(quote(valToStr(v)))
+					i = end + 2
+					continue
+				}
+			}
+		}
+		end := strings.IndexByte(tmpl[start+1:], '}')
+		if end < 0 {
+			b.WriteString(tmpl[start:])
+			break
+		}
+		end += start + 1
+		name := tmpl[start+1 : end]
+		if v, ok := params[name]; ok {
+			b.WriteString(quote(valToStr(v)))
+			i = end + 1
+			continue
+		}
+		b.WriteByte('{')
+		i = start + 1
 	}
-	return out
+	return b.String()
 }
 
 // valToStr renders a param value: scalars as-is, arrays/objects as compact JSON.
@@ -566,4 +899,54 @@ func scalarStr(v any) (string, bool) {
 	default:
 		return "", false
 	}
+}
+
+func execScriptInSandbox(ctx context.Context, key, code string, rawParams []byte, workDir string, timeoutMS int, sessionEnv []string) (sandbox.ExecResponse, error) {
+	info, ok := agent.SandboxRunInfoFromContext(ctx)
+	baseDir := info.TaskDir
+	if !ok || strings.TrimSpace(baseDir) == "" {
+		baseDir = workDir
+	}
+	if strings.TrimSpace(baseDir) == "" {
+		return sandbox.ExecResponse{}, errors.New("sandbox script tool: missing task workspace directory")
+	}
+	if err := os.MkdirAll(baseDir, 0o775); err != nil {
+		return sandbox.ExecResponse{}, fmt.Errorf("sandbox script tool: mkdir workspace: %w", err)
+	}
+	root, err := os.OpenRoot(baseDir)
+	if err != nil {
+		return sandbox.ExecResponse{}, fmt.Errorf("sandbox script tool: open workspace root: %w", err)
+	}
+	defer root.Close()
+
+	var nonce [8]byte
+	_, _ = rand.Read(nonce[:])
+	tag := hex.EncodeToString(nonce[:])
+	scriptName := ".artex-tool-" + tag + ".py"
+	paramsName := ".artex-tool-" + tag + ".json"
+
+	writeFile := func(name string, data []byte) error {
+		f, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err != nil {
+			return err
+		}
+		_, werr := f.Write(data)
+		cerr := f.Close()
+		if werr != nil {
+			return werr
+		}
+		return cerr
+	}
+	if err := writeFile(scriptName, []byte(code)); err != nil {
+		return sandbox.ExecResponse{}, fmt.Errorf("sandbox script tool: stage script: %w", err)
+	}
+	defer root.Remove(scriptName)
+	if err := writeFile(paramsName, rawParams); err != nil {
+		return sandbox.ExecResponse{}, fmt.Errorf("sandbox script tool: stage params: %w", err)
+	}
+	defer root.Remove(paramsName)
+
+	wrapper := "import sys; p, s = sys.argv[1], sys.argv[2]; sys.stdin = open(p, 'r', encoding='utf-8'); code = open(s, 'r', encoding='utf-8').read(); exec(compile(code, '<custom-tool>', 'exec'), {'__name__': '__main__'})"
+	argv := []string{"python3", "-c", wrapper, "/workspace/" + paramsName, "/workspace/" + scriptName}
+	return agent.ExecInSandbox(ctx, argv, workDir, timeoutMS, sessionEnv)
 }

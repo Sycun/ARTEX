@@ -379,12 +379,37 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			if companyErr != nil {
 				return actool.Errorf(fmt.Sprintf("关联企业无效：最多选择 %d 个有效企业", db.MaxTaskCompanyCount)), nil
 			}
+			var gate *bool
+			var blockRules []db.TaskInterceptRuleInput
+			var callerID int64
+			if scope, ok := intercept.TargetScopeFromContext(ctx); ok {
+				if id, err := strconv.ParseInt(scope.TaskID, 10, 64); err == nil && id > 0 {
+					callerID = id
+				}
+				if scope.Enabled != nil && scope.Enabled() {
+					on := true
+					gate = &on
+					if callerID > 0 && s.m.Assets() != nil {
+						block, _, err := s.m.Assets().TaskInterceptRulesSplit(callerID)
+						if err != nil {
+							return actool.Errorf("read the block rules of the calling task: " + err.Error()), nil
+						}
+						for _, r := range block {
+							blockRules = append(blockRules, db.TaskInterceptRuleInput{Enabled: r.Enabled, Action: r.Action, Kind: r.Kind, Pattern: r.Pattern, Note: r.Note})
+						}
+					}
+				}
+			}
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, db.TaskCreateOptions{
-				Name:            name,
-				SourceTaskIDs:   sourceIDs,
-				CompanyIDs:      companyIDs,
-				LLMProfileIDs:   llmIDs,
-				NoResultSeconds: a.NoResultSeconds, NoResultMinFindings: a.NoResultMinFindings, NoResultMinSeverity: a.NoResultMinSeverity,
+				Name:                 name,
+				SourceTaskIDs:        sourceIDs,
+				CompanyIDs:           companyIDs,
+				CompanyScopeByAgent:  true,
+				CompanyScopeCallerID: callerID,
+				TargetGate:           gate,
+				InterceptRules:       blockRules,
+				LLMProfileIDs:        llmIDs,
+				NoResultSeconds:      a.NoResultSeconds, NoResultMinFindings: a.NoResultMinFindings, NoResultMinSeverity: a.NoResultMinSeverity,
 				TimeoutSeconds:       a.TimeoutSeconds,
 				PlanHeartbeatSeconds: a.PlanHeartbeatSeconds,
 				OutputLanguage:       outputLang,

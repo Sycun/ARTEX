@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/skill"
 	actool "github.com/Autumn-27/norma/tool"
@@ -94,7 +96,15 @@ func wireAgentAugment(pg *db.DB, skillDir, defaultWorkDir string, hostTools func
 					mcpWorkDir = defaultWorkDir
 				}
 				dial, shared := m, false
+				if agent.SandboxRequired() && (m.Transport == "" || m.Transport == "stdio") {
+					log.Printf("[sandbox] skipping local stdio MCP %q on panel (ARTEX_SANDBOX=required: panel never runs local agent subprocesses)", m.Name)
+					continue
+				}
 				if browser != nil && isSharedBrowserMCP(m) {
+					if agent.SandboxRequired() && !sharedBrowserAllowedInSandbox(ctx, m) {
+						log.Printf("[sandbox] skipping direct-network shared browser MCP %q (ARTEX_SANDBOX=required requires target_gate=on or explicit browser/egress proxy)", m.Name)
+						continue
+					}
 					var revoke func()
 					dial, shared, revoke = prepareSharedBrowserMCP(ctx, browser, m, browserRunInfo, browserHolder)
 					if revoke != nil {
@@ -299,6 +309,9 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		rows, err := pg.ListTools()
 		if err != nil {
 			log.Printf("[tools] 读取工具表失败，按代码默认放行: %v", err)
+			if tools == nil {
+				return []actool.CoreTool{}
+			}
 			return tools
 		}
 		byKey := make(map[string]*db.Tool, len(rows))
@@ -368,7 +381,7 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool) {
 		// web_search), NOT by tools-table binding. When on, inject the 5 shell_* tools
 		// and COUPLE the Bash description addendum so it points at shell_open — and never
 		// dangles when off. See docs/交互式shell设计.md §14.2.
-		if !actool.InteractiveShellDisabled() {
+		if agentKey != "auto" && agentKey != "mainagent" && !actool.InteractiveShellDisabled() && !agent.SandboxRequired() {
 			if a, err := pg.GetAgentByKey(agentKey); err == nil && a != nil && a.InteractiveShell {
 				out = append(out, actool.ShellSessionTools()...)
 				for i, t := range out {
@@ -421,6 +434,24 @@ func jsonStrSlice(raw json.RawMessage) []string {
 		_ = json.Unmarshal(raw, &out)
 	}
 	return out
+}
+
+func sharedBrowserAllowedInSandbox(ctx context.Context, m *db.MCPServer) bool {
+	if scope, ok := intercept.TargetScopeFromContext(ctx); ok && scope.Enabled != nil && scope.Enabled() {
+		return true
+	}
+	if m != nil {
+		proxy, _ := browserMCPProxy(jsonStrSlice(m.Args), jsonStrMap(m.Env))
+		if strings.TrimSpace(proxy) != "" {
+			return true
+		}
+	}
+	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ARTEX_EGRESS_PROXY"} {
+		if strings.TrimSpace(os.Getenv(k)) != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func jsonStrMap(raw json.RawMessage) map[string]string {

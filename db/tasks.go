@@ -225,8 +225,19 @@ type TaskCreateOptions struct {
 	InterceptRules []TaskInterceptRuleInput
 	// Zone is the execution zone. Empty means default.
 	Zone string
-	// TargetGate opts this task into the asset approval gate. Nil and false keep it off.
+	// TargetGate controls the approval gate for asset targets. When nil, it
+	// defaults ON for any task with a scope (CompanyIDs or InterceptRules) and
+	// OFF for unscoped tasks; pass an explicit false pointer to opt out.
 	TargetGate *bool
+	// CompanyScopeByAgent marks CompanyIDs supplied by an LLM orchestration tool
+	// (spawn_task) rather than an authenticated operator. The link is inserted
+	// approved_by_operator=false (coverage-only), except for a company whose
+	// whole scope inventory the operator approved AND to which the calling task
+	// itself holds an operator-approved link (CompanyScopeCallerID).
+	CompanyScopeByAgent bool
+	// CompanyScopeCallerID is the id of the task running spawn_task when
+	// CompanyScopeByAgent is set (0 = chat session or direct API).
+	CompanyScopeCallerID int64
 }
 
 // CreateTaskWithOptions creates an exploration, task, direct source relations,
@@ -306,6 +317,13 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 	if opts.LLMRotate != nil {
 		rotate = *opts.LLMRotate
 	}
+	hasScope := len(opts.CompanyIDs) > 0 || len(opts.InterceptRules) > 0
+	targetGate := hasScope
+	targetGateOptOut := false
+	if opts.TargetGate != nil {
+		targetGate = *opts.TargetGate
+		targetGateOptOut = !*opts.TargetGate
+	}
 	t := &Task{
 		Name: opts.Name, CategoryID: opts.CategoryID, CategoryName: categoryName,
 		Description: description, Goal: goal, ExplorationID: expID,
@@ -315,7 +333,7 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		CompanyIDs:      append([]int64(nil), opts.CompanyIDs...),
 		NoResultSeconds: opts.NoResultSeconds, NoResultMinFindings: opts.NoResultMinFindings, NoResultMinSeverity: opts.NoResultMinSeverity,
 		TimeoutSeconds: opts.TimeoutSeconds, PlanHeartbeatSeconds: opts.PlanHeartbeatSeconds,
-		CoverageEnabled: coverageEnabled, ShareGlobalAssets: opts.ShareGlobalAssets, TargetGate: opts.TargetGate != nil && *opts.TargetGate, WorkerCount: opts.WorkerCount, Remark: opts.Remark,
+		CoverageEnabled: coverageEnabled, ShareGlobalAssets: opts.ShareGlobalAssets, TargetGate: targetGate, WorkerCount: opts.WorkerCount, Remark: opts.Remark,
 		Zone: zone,
 	}
 	outputLang := NormalizeOutputLanguage(opts.OutputLanguage)
@@ -323,15 +341,15 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 	// stored language; otherwise an "en" task runs as "zh" until reloaded from PG.
 	t.OutputLanguage = outputLang
 	if err := tx.QueryRow(`
-INSERT INTO tasks(name, remark, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, coverage_enabled, worker_count, share_global_assets, target_gate, no_result_seconds, no_result_min_findings, no_result_min_severity, zone, llm_rotate, output_language)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
-RETURNING id, status, paused, created_at`, opts.Name, opts.Remark, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, coverageEnabled, opts.WorkerCount, opts.ShareGlobalAssets, opts.TargetGate != nil && *opts.TargetGate, opts.NoResultSeconds, opts.NoResultMinFindings, opts.NoResultMinSeverity, zone, rotate, outputLang).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+INSERT INTO tasks(name, remark, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, coverage_enabled, worker_count, share_global_assets, target_gate, target_gate_opt_out, no_result_seconds, no_result_min_findings, no_result_min_severity, zone, llm_rotate, output_language)
+VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+RETURNING id, status, paused, created_at`, opts.Name, opts.Remark, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, coverageEnabled, opts.WorkerCount, opts.ShareGlobalAssets, targetGate, targetGateOptOut, opts.NoResultSeconds, opts.NoResultMinFindings, opts.NoResultMinSeverity, zone, rotate, outputLang).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	if err := insertTaskRelations(tx, t.ID, opts.SourceTaskIDs); err != nil {
 		return nil, err
 	}
-	if err := insertTaskCompanies(tx, t.ID, opts.CompanyIDs); err != nil {
+	if err := insertTaskCompanies(tx, t.ID, opts.CompanyIDs, !opts.CompanyScopeByAgent, opts.CompanyScopeCallerID); err != nil {
 		return nil, err
 	}
 	if err := insertTaskLLMProfiles(tx, t.ID, opts.LLMProfileIDs); err != nil {
@@ -365,7 +383,7 @@ RETURNING id, status, paused, created_at`, opts.Name, opts.Remark, opts.Category
 	return t, tx.Commit()
 }
 
-func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64) error {
+func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64, approvedByOperator bool, callerTaskID int64) error {
 	if len(companyIDs) == 0 {
 		return nil
 	}
@@ -374,20 +392,40 @@ func insertTaskCompanies(tx *sql.Tx, taskID int64, companyIDs []int64) error {
 	if err := lockCompanyScopeMutation(tx); err != nil {
 		return err
 	}
+	src := "manual"
+	if !approvedByOperator {
+		src = "agent"
+	}
+	var inherited []int64
+	if !approvedByOperator {
+		var err error
+		inherited, err = companiesInheritableByCallerTx(tx, companyIDs, callerTaskID)
+		if err != nil {
+			return err
+		}
+	}
+	grantIDs := companyIDs
+	if !approvedByOperator {
+		grantIDs = inherited
+	}
+	if grantIDs == nil {
+		grantIDs = []int64{}
+	}
 	var inserted int
 	err := tx.QueryRow(`
 WITH requested(company_id, position) AS (
     SELECT company_id, position
     FROM unnest($2::bigint[]) WITH ORDINALITY AS requested(company_id, position)
 ), inserted AS (
-    INSERT INTO task_scope(task_id, kind, company_id, source, reason)
-    SELECT $1, 'company', companies.id, 'manual', '任务创建时关联企业'
+    INSERT INTO task_scope(task_id, kind, company_id, source, reason, approved_by_operator)
+    SELECT $1, 'company', companies.id, $3, '任务创建时关联企业',
+           $4::boolean OR requested.company_id = ANY($5::bigint[])
     FROM requested
     JOIN companies ON companies.id=requested.company_id
     ORDER BY requested.position
     RETURNING company_id
 )
-SELECT count(*) FROM inserted`, taskID, companyIDs).Scan(&inserted)
+SELECT count(*) FROM inserted`, taskID, companyIDs, src, approvedByOperator, grantIDs).Scan(&inserted)
 	if err != nil {
 		return err
 	}
@@ -420,7 +458,44 @@ SET source=EXCLUDED.source,
     source_node_id=NULL`, taskID, companyIDs, taskCompanyAssetSource); err != nil {
 		return err
 	}
+	if len(grantIDs) > 0 {
+		if err := snapshotCompanyEgress(tx, taskID, grantIDs); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+func companiesInheritableByCallerTx(tx *sql.Tx, companyIDs []int64, callerTaskID int64) ([]int64, error) {
+	if len(companyIDs) == 0 || callerTaskID <= 0 {
+		return nil, nil
+	}
+	rows, err := tx.Query(`
+SELECT ids.id
+FROM unnest($1::bigint[]) AS ids(id)
+WHERE EXISTS (SELECT 1 FROM company_scope cs WHERE cs.company_id = ids.id)
+  AND NOT EXISTS (SELECT 1 FROM company_scope cs
+                  WHERE cs.company_id = ids.id
+                    AND cs.approved_by_operator IS DISTINCT FROM TRUE)
+  AND EXISTS (SELECT 1 FROM task_scope ts
+              WHERE ts.task_id = $2
+                AND ts.kind = 'company'
+                AND ts.company_id = ids.id
+                AND ts.approved_by_operator IS TRUE)
+ORDER BY ids.id`, companyIDs, callerTaskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 func insertTaskRelations(tx *sql.Tx, taskID int64, sourceIDs []int64) error {
@@ -542,6 +617,7 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 	END,
 	share_global_assets = COALESCE($7::boolean, share_global_assets),
 	target_gate = COALESCE($11::boolean, target_gate),
+	target_gate_opt_out = CASE WHEN $11::boolean IS NOT NULL THEN (NOT $11::boolean) ELSE target_gate_opt_out END,
 	zone = CASE WHEN $8::boolean THEN $9 ELSE zone END,
 	worker_count = COALESCE($10::integer, worker_count)
 WHERE id=$1 AND deleted_at IS NULL

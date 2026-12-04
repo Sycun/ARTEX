@@ -56,6 +56,11 @@ func (e *Engine) beginTaskOperation(taskID string) bool {
 	if e.IsDeleting(taskID) {
 		return false
 	}
+	e.runtimeMu.Lock()
+	defer e.runtimeMu.Unlock()
+	if e.draining {
+		return false
+	}
 	atomic.AddInt64(e.inflightCounter(taskID), 1)
 	return true
 }
@@ -63,6 +68,15 @@ func (e *Engine) beginTaskOperation(taskID string) bool {
 func (e *Engine) decInflight(taskID string) { atomic.AddInt64(e.inflightCounter(taskID), -1) }
 func (e *Engine) inflightCount(taskID string) int64 {
 	return atomic.LoadInt64(e.inflightCounter(taskID))
+}
+
+func (e *Engine) inflightTotal() int64 {
+	var n int64
+	e.inflight.Range(func(_, v any) bool {
+		n += atomic.LoadInt64(v.(*int64))
+		return true
+	})
+	return n
 }
 
 // ---------- deadline ----------
@@ -166,6 +180,10 @@ func (e *Engine) startDeadlineCoordinator(ctx context.Context, t *Task) {
 	}
 	rt := e.registerTaskRoutines(ctx, t.ID, 1)
 	e.deleteMu.RUnlock()
+	if rt == nil {
+		e.coordStarted.CompareAndDelete(t.ID, token)
+		return
+	}
 	runTaskRoutine(rt, func(loopCtx context.Context) {
 		defer func() {
 			// A terminal task may be revived while this routine is returning. Only

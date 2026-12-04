@@ -68,6 +68,8 @@ type Server struct {
 	scrubSecrets   bool
 	execPriv       ExecPrivilege
 	isolation      IsolationStatus
+	sandboxMode    string
+	sandboxClient  SandboxClient
 	setupMu        sync.Mutex
 	setupToken     string         // one-time token POST /api/auth/init requires; empty when none is active
 	loginLimit     *loginLimiter  // per-IP attempt limit on POST /api/auth/login
@@ -120,6 +122,8 @@ type Server struct {
 	// cleared alongside chatBusy under chatMu. Aborting a run does NOT touch the P3
 	// trigger queue — the drain goroutine simply proceeds to the next queued fire.
 	chatCancel map[string]context.CancelCauseFunc
+	// Includes retest sandbox cleanup before shutdown.
+	conversationWG sync.WaitGroup
 
 	// triggerQ buffers P3 trigger fires PER AGENT. A per-agent "pump" launches runs up
 	// to a concurrency limit derived from the agent's策略: serial → limit 1 (+ optional
@@ -249,6 +253,14 @@ func NewRuntime(ctx context.Context, m *Manager, skillDir string, dataDir string
 		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
 	for _, opt := range opts {
 		opt(s)
+	}
+	s.engine.SetSandbox(s.sandboxClient, s.sandboxMode, dataDir)
+	if s.sandboxMode != "" {
+		agent.SetSandboxExecutor(&agent.SandboxExecutor{
+			Mode:          s.sandboxMode,
+			Runner:        s.sandboxClient,
+			OnUnavailable: s.pauseTaskForSandboxFailure,
+		})
 	}
 	m.SetTaskControlMutex(&s.concMu)
 	s.initSideQuestions()
@@ -448,7 +460,33 @@ func (s *Server) Close() {
 		if s.stopControlPlane != nil {
 			s.stopControlPlane()
 		}
+		s.conversationWG.Wait()
 		s.proxyPoolWG.Wait()
+	}
+}
+
+// Wait blocks until task and conversation runs (including sandbox cleanup),
+// and the archive worker, have finished, or until ctx ends.
+func (s *Server) Wait(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	if s.engine != nil {
+		if err := s.engine.Wait(ctx); err != nil {
+			return err
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		s.conversationWG.Wait()
+		s.archiveWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }
 
@@ -1384,6 +1422,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/tasks/{id}/target-pins/{pid}/revoke", s.taskRevokeTargetPin)
 	mux.HandleFunc("GET /api/conversations/{id}/target-pins", s.convListTargetPins)
 	mux.HandleFunc("POST /api/conversations/{id}/target-pins/{pid}/revoke", s.convRevokeTargetPin)
+	mux.HandleFunc("GET /api/target-gate/posture", s.targetGatePosture)
 	mux.HandleFunc("GET /api/intercept/target-gate/exemptions", s.targetGateGetExemptions)
 	mux.HandleFunc("PUT /api/intercept/target-gate/exemptions", s.targetGateSetExemptions)
 	mux.HandleFunc("GET /api/intercept/target-gate/exemptions/history", s.targetGateExemptionHistory)
@@ -1402,7 +1441,13 @@ func (s *Server) Handler() http.Handler {
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (no JWT required; the optional Basic Auth gate wraps both). With the
 	// no-embed build the webui handler just 404s (run `next dev` separately).
-	api := s.cors(s.requireAuth(mux))
+	securedAPI := s.cors(s.requireAuth(mux))
+	api := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/target-gate/posture" {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		securedAPI.ServeHTTP(w, r)
+	})
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
 	webui := s.webuiHandler()
@@ -2190,9 +2235,10 @@ type createTaskReq struct {
 	SeedFirstIntent      *bool            `json:"seed_first_intent,omitempty"` // 创建时直接下发一条种子意图(内容=描述+目标),让 worker 免等首轮 planner 直接开跑;省略/null=默认关闭,走标准先规划再执行。显式传 true 才开(CTF 常一 work 解决时可省掉开跑前的 planner 轮)。
 	ShareGlobalAssets    bool             `json:"share_global_assets"`
 	CoverageEnabled      *bool            `json:"coverage_enabled,omitempty"` // 资产覆盖度功能;省略/null=默认开(true)。false=关闭覆盖度计算/展示/自动累积范围+隐藏 add_task_scope/list_untested_assets。company 关联不受影响。
-	Remark               string           `json:"remark,omitempty"`           // 任务备注(最多2000字);空=无
-	WorkerCount          int              `json:"worker_count,omitempty"`     // 本任务 Worker 数;0/省略=用全局默认;上限50
-	Zone                 string           `json:"zone,omitempty"`             // 执行网段;空=default
+	TargetGate           *bool            `json:"target_gate,omitempty"`
+	Remark               string           `json:"remark,omitempty"`       // 任务备注(最多2000字);空=无
+	WorkerCount          int              `json:"worker_count,omitempty"` // 本任务 Worker 数;0/省略=用全局默认;上限50
+	Zone                 string           `json:"zone,omitempty"`         // 执行网段;空=default
 	// InterceptRules 任务级资产拦截/允许规则(创建时录入,存 task_intercept_rules,不进全局表)。
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
 	Credentials    []taskCredentialReq    `json:"credentials,omitempty"`
@@ -2290,6 +2336,9 @@ func (s *Server) createTaskFromRequest(req createTaskReq) (*Task, *taskCreateErr
 	if err != nil {
 		return nil, &taskCreateError{400, err.Error()}
 	}
+	if err := s.checkSandboxReady(context.Background()); err != nil {
+		return nil, &taskCreateError{http.StatusServiceUnavailable, err.Error()}
+	}
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
 		Schedule: schedule,
 		Name:     strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
@@ -2299,6 +2348,7 @@ func (s *Server) createTaskFromRequest(req createTaskReq) (*Task, *taskCreateErr
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds,
 		CoverageEnabled:   req.CoverageEnabled,
 		ShareGlobalAssets: req.ShareGlobalAssets,
+		TargetGate:        req.TargetGate,
 		Remark:            remark,
 		WorkerCount:       req.WorkerCount,
 		InterceptRules:    interceptRules,
@@ -2673,7 +2723,7 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
-	ts, err := as.AddAgentScope(taskID, body.Kind, body.Value, body.Reason, "manual")
+	ts, err := as.AddOperatorScope(taskID, body.Kind, body.Value, body.Reason)
 	if err != nil {
 		writeErr(w, 400, err.Error())
 		return
@@ -5369,8 +5419,13 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 			// taskDir = agent 的工作目录(CWD),与 chatUpload 落盘、ensureRunDir 一致。
 			taskDir := agent.EnsureRunDir(s.m.dir, maTaskID, 0)
 			agentMsg := composeAgentMessage(agentMessage, turn.Attachments, taskDir)
+			chatCtx := ctx
+			if scope, ok := s.engine.taskTargetScope(t.ID, intercept.DefaultTargetWaitBound); ok {
+				chatCtx = intercept.WithTargetScope(chatCtx, scope)
+			}
+			chatCtx = s.engine.withTaskSandbox(chatCtx, t.ID)
 			s.engine.BeginLLMCall(t.ID)
-			out, chatErr := ma.Chat(ctx, maTaskID, mainSeg, s.m.Assets(), t.Store, t.Goal, agentMsg, emit, t.Notify, resume, t.NotifyGoal, t.NotifyHint)
+			out, chatErr := ma.Chat(chatCtx, maTaskID, mainSeg, s.m.Assets(), t.Store, t.Goal, agentMsg, emit, t.Notify, resume, t.NotifyGoal, t.NotifyHint)
 			s.engine.EndLLMCall(t.ID)
 			answer = out
 			turnErr = chatErr

@@ -129,7 +129,7 @@ func TestRunHTTPTool(t *testing.T) {
 		"headers": map[string]string{"Authorization": "Bearer {token}"},
 		"body":    `{"flag":"{flag}"}`,
 	})
-	res, err := (&Server{}).runHTTPTool(context.Background(), execRaw,
+	res, err := (&Server{}).runHTTPTool(context.Background(), "test_http", execRaw,
 		map[string]any{"flag": "CTF{x}", "token": "sekret"}, nil)
 	if err != nil {
 		t.Fatalf("runHTTPTool: %v", err)
@@ -177,7 +177,7 @@ func TestHTTPToolTruncatesLargeBody(t *testing.T) {
 	defer srv.Close()
 
 	execRaw, _ := json.Marshal(map[string]any{"method": "GET", "url": srv.URL})
-	res, err := (&Server{}).runHTTPTool(context.Background(), execRaw, map[string]any{}, nil)
+	res, err := (&Server{}).runHTTPTool(context.Background(), "test_http", execRaw, map[string]any{}, nil)
 	if err != nil {
 		t.Fatalf("runHTTPTool: %v", err)
 	}
@@ -192,7 +192,7 @@ func TestCustomCommandToolTimeout(t *testing.T) {
 		t.Skip("POSIX shell syntax")
 	}
 	s := &Server{}
-	res, err := s.runCommandTool(context.Background(), []byte(`{"command":"sleep 10", "timeout_ms":100}`), nil, nil)
+	res, err := s.runCommandTool(context.Background(), "test_cmd", []byte(`{"command":"sleep 10", "timeout_ms":100}`), nil, nil)
 	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), "timed out") {
 		t.Fatalf("expected timeout, got %s, %v", res.Flatten(), err)
 	}

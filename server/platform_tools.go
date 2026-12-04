@@ -211,6 +211,11 @@ func (s *Server) toolCreateCustomTool() actool.CoreTool {
 			if a.Kind == "http" && !hasSchemaProps(a.Schema) {
 				return actool.Errorf("http 工具必须提供参数 JSON Schema(不能留空)"), nil
 			}
+			if a.Kind == "http" {
+				if err := validateHTTPToolExecRaw(a.Exec); err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+			}
 			if exist, _ := s.m.pg.GetTool(a.Key); exist != nil {
 				return actool.Errorf("该 key 已存在: " + a.Key), nil
 			}
@@ -236,6 +241,11 @@ func (s *Server) toolUpdateCustomTool() actool.CoreTool {
 			}
 			if a.Kind == "http" && !hasSchemaProps(a.Schema) {
 				return actool.Errorf("http 工具必须提供参数 JSON Schema(不能留空)"), nil
+			}
+			if a.Kind == "http" {
+				if err := validateHTTPToolExecRaw(a.Exec); err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
 			}
 			if err := s.m.pg.UpdateCustomTool(toDBTool(a)); err != nil {
 				return actool.Errorf(err.Error()), nil

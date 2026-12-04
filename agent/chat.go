@@ -2,6 +2,11 @@ package agent
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
@@ -106,6 +111,30 @@ func chatSystemPrompt(ctx context.Context, agentKey, dataDir, workDir string, de
 // DefaultAssistantPrompt.
 type chatVars struct{ DataDir, Now string }
 
+const maxChatSessionID = 64
+
+func validChatSessionID(id string) bool {
+	if id == "" || len(id) > maxChatSessionID {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '_', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func sessionDirInside(workDir, sessionWorkDir string) bool {
+	base := filepath.Clean(filepath.Join(workDir, "sessions"))
+	clean := filepath.Clean(sessionWorkDir)
+	sep := string(os.PathSeparator)
+	return clean == base || strings.HasPrefix(clean, base+sep)
+}
+
 // Chat runs ONE turn of a conversation with the agent identified by agentKey,
 // resuming prior history keyed by sessionID. maxTurns is the per-turn agent step
 // budget (0 = unlimited). maxDuration is the wall-clock run budget per turn
@@ -122,9 +151,29 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 		ws.Enabled = false
 	}
 
+	if !validChatSessionID(sessionID) {
+		return "", fmt.Errorf("invalid session id %q", sessionID)
+	}
 	// Per-session working directory: <workDir>/sessions/<sessionID>/
 	// Isolates file writes across conversations, mirroring how workers use i<intentID>/.
-	sessionWorkDir := EnsureSessionDir(c.workDir, sessionID)
+	sessionWorkDir := filepath.Join(c.workDir, "sessions", sessionID)
+	if !sessionDirInside(c.workDir, sessionWorkDir) {
+		return "", fmt.Errorf("invalid session id %q", sessionID)
+	}
+	// Sandboxed retests share the runner's task workspace with file tools.
+	if info, ok := SandboxRunInfoFromContext(ctx); ok && strings.HasPrefix(info.TaskID, "retest-") {
+		raw, isConversation := strings.CutPrefix(sessionID, "conv-")
+		id, err := strconv.ParseInt(raw, 10, 64)
+		taskID := "retest-" + raw
+		taskDir := filepath.Join(c.workDir, "tasks", taskID)
+		if agentKey != db.FindingRetestAgentKey || !isConversation ||
+			err != nil || id <= 0 || strconv.FormatInt(id, 10) != raw ||
+			info.TaskID != taskID || info.TaskDir != taskDir {
+			return "", fmt.Errorf("invalid retest workspace for session %q", sessionID)
+		}
+		sessionWorkDir = taskDir
+	}
+	makeRunDir(c.workDir, sessionWorkDir)
 	ctx = intercept.WithReviewWorkingDirectory(ctx, sessionWorkDir)
 
 	// Pure assistant: DefaultTools as the base; AugmentTools layers in the key's
@@ -135,7 +184,11 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	tools, def, cleanup := AugmentTools(ctx, agentKey, base)
 	defer cleanup()
 
-	system, boundary := chatSystemPrompt(ctx, agentKey, c.workDir, sessionWorkDir, def)
+	sysBody := chatSystem(agentKey, c.workDir, sessionWorkDir)
+	if info, ok := SandboxRunInfoFromContext(ctx); ok && strings.HasPrefix(info.TaskID, "retest-") {
+		sysBody += "\n**Sandbox paths**: Bash runs in /workspace, which is the same directory as the file-tool working directory above. Prefer relative paths when sharing files between Bash and file tools; their absolute path prefixes differ."
+	}
+	system, boundary := deferredSystemWithLang(sysBody, def, outputLangFrom(ctx))
 	proxyAddr := c.proxyAddr
 	if c.proxyAddrFn != nil {
 		proxyAddr = c.proxyAddrFn()
@@ -188,7 +241,7 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	enableNoa(&opts, c.noaEnabledFn, c.workDir, "chat-"+sessionID, noaWarn("chat-"+sessionID))
 	ctx = transcript.WithSessionID(ctx, sessionID)
 	ctx = attachSideCapture(ctx, &opts)
-	s := newAgentSession(opts)
+	s := newAgentSessionContext(ctx, opts)
 	defer s.Close()
 	// reload prior conversation so the agent has context across turns (each Chat is
 	// a fresh session). First turn: no file yet → Resume loads nothing and proceeds.

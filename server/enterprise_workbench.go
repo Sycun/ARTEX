@@ -92,7 +92,7 @@ func classifyWorkbench(method, path string, q url.Values) (kind, resource string
 		return "browser", "", method != http.MethodGet
 	case method == http.MethodGet && path == "/api/tasks":
 		return "list", "", false
-	case method == http.MethodGet && (path == "/api/task-categories" || path == "/api/llm/profiles"):
+	case method == http.MethodGet && (path == "/api/task-categories" || path == "/api/llm/profiles" || path == "/api/target-gate/posture"):
 		return "meta", "", false
 	case method == http.MethodGet && path == "/api/stats":
 		return "task-query", q.Get("task"), false

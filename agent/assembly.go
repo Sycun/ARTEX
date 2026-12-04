@@ -87,7 +87,7 @@ func guardedDefaultTools(base string) []actool.CoreTool {
 	tools := defaultTools(base)
 	for i, t := range tools {
 		if t.Name() == "Bash" {
-			tools[i] = toolguard.NewBash()
+			tools[i] = &sandboxBashTool{CoreTool: toolguard.NewBash()}
 		}
 	}
 	return tools

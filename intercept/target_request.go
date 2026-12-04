@@ -64,14 +64,25 @@ type TargetResult struct {
 }
 
 func (s TargetScope) ref() (db.TargetScopeRef, error) {
-	ref := db.TargetScopeRef{ConversationID: s.ConversationID}
+	ref := db.TargetScopeRef{}
 	if s.TaskID != "" {
+		if s.ConversationID != 0 {
+			return ref, fmt.Errorf("target scope: task and conversation scopes cannot be combined")
+		}
 		id, err := strconv.ParseInt(s.TaskID, 10, 64)
 		if err != nil {
 			return ref, fmt.Errorf("target scope: task id %q: %w", s.TaskID, err)
 		}
+		if id <= 0 {
+			return ref, fmt.Errorf("target scope: task id must be positive")
+		}
 		ref.TaskID = id
+		return ref, nil
 	}
+	if s.ConversationID <= 0 {
+		return ref, fmt.Errorf("target scope: a positive task id or conversation id is required")
+	}
+	ref.ConversationID = s.ConversationID
 	return ref, nil
 }
 
@@ -237,8 +248,10 @@ func (i *Interceptor) openTargetRequest(ctx context.Context, ref db.TargetScopeR
 	proxied := i.upstreamProxy
 	i.mu.RUnlock()
 	// Behind the upstream proxy the proxy chooses the address: the approval is
-	// for the name, and the pin created from this row says so.
-	nameOnly := proxied != nil && proxied()
+	// for the name, and the pin created from this row says so. A direct hop is
+	// not behind it: the tool dials it itself, so the approval and its pin bind
+	// the addresses a human reads.
+	nameOnly := !DirectHop(ctx) && proxied != nil && proxied()
 
 	dec := Decision{Action: "ask"}
 	if ask != nil {

@@ -25,6 +25,7 @@ import (
 	"github.com/Autumn-27/artex/config"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/internal/toolguard"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/selfupdate"
 	"github.com/Autumn-27/artex/server"
 )
@@ -87,6 +88,8 @@ type runtimeConfig struct {
 	RotateSecrets            bool
 	RotateOldSecretFile      string
 	RotateNewSecretFile      string
+	ExportEgressGuardScope   bool
+	ExportEgressGuardTasks   string
 }
 
 func parseRuntimeConfig(fs *flag.FlagSet, args []string, getenv func(string) string) (runtimeConfig, error) {
@@ -105,6 +108,8 @@ func parseRuntimeConfig(fs *flag.FlagSet, args []string, getenv func(string) str
 	rotateSecrets := fs.Bool("rotate-secrets", false, "re-encrypt database secrets from -rotate-old-secret-file to -rotate-new-secret-file, invalidate active JWT sessions, and exit")
 	rotateOldSecretFile := fs.String("rotate-old-secret-file", "", "path to current secret.key (used with -rotate-secrets)")
 	rotateNewSecretFile := fs.String("rotate-new-secret-file", "", "path to staged new secret.key (used with -rotate-secrets)")
+	exportEgressGuardScope := fs.Bool("export-egress-guard-scope", false, "print the operator-approved task scope in the form egress-guard/export-scope.sh reads, and exit")
+	exportEgressGuardTasks := fs.String("export-egress-guard-tasks", "", "comma-separated task ids for -export-egress-guard-scope (default: every task that is not finished)")
 	if err := fs.Parse(args); err != nil {
 		return runtimeConfig{}, err
 	}
@@ -131,6 +136,8 @@ func parseRuntimeConfig(fs *flag.FlagSet, args []string, getenv func(string) str
 		RotateSecrets:            *rotateSecrets,
 		RotateOldSecretFile:      *rotateOldSecretFile,
 		RotateNewSecretFile:      *rotateNewSecretFile,
+		ExportEgressGuardScope:   *exportEgressGuardScope,
+		ExportEgressGuardTasks:   *exportEgressGuardTasks,
 	}
 	if v := strings.TrimSpace(getenv("ARTEX_SHARED_BROWSER")); v == "1" || strings.EqualFold(v, "true") {
 		cfg.SharedBrowser = true
@@ -197,6 +204,9 @@ func run() int {
 	}
 	if cfg.RotateSecrets {
 		return runRotateSecrets(cfg.RotateOldSecretFile, cfg.RotateNewSecretFile)
+	}
+	if cfg.ExportEgressGuardScope {
+		return runExportEgressGuardScope(cfg.ExportEgressGuardTasks, os.Stdout)
 	}
 
 	// hand the build version and source revision to the server package so the
@@ -312,6 +322,27 @@ func run() int {
 
 	log.Printf("[config] skill 目录: %s", skillDir)
 	log.Printf("[config] 工具资源限制: %s", toolguard.FromEnv().Summary())
+
+	sandboxCfg, err := sandbox.PanelConfigFromEnv()
+	if err != nil {
+		log.Printf("[sandbox] invalid configuration: %v", err)
+		return 1
+	}
+	var sandboxClient server.SandboxClient
+	if sandboxCfg.Mode == sandbox.ModeRequired {
+		sandboxClient = sandbox.NewClient(sandboxCfg.RunnerURL, sandboxCfg.RunnerToken)
+		hctx, hcancel := context.WithTimeout(srvCtx, 5*time.Second)
+		h, herr := sandboxClient.Health(hctx)
+		hcancel()
+		if herr != nil || !h.OK || !h.Docker {
+			log.Printf("[sandbox] ARTEX_SANDBOX=required: runner is currently unavailable (runner_url=%s err=%v); tasks will be refused until artex-runner is healthy", sandboxCfg.RunnerURL, herr)
+		} else {
+			log.Printf("[sandbox] ARTEX_SANDBOX=required: connected to artex-runner (runner_url=%s workers=%d version=%s)", sandboxCfg.RunnerURL, h.Workers, h.Version)
+		}
+	} else {
+		server.LogSandboxOffBanner()
+	}
+
 	// NewRuntime reads ARTEX_EVENT_BUS, the LLM credentials and the enterprise
 	// OIDC/S3 settings, then scrubs secretEnv. ARTEX_WORKER_* stay in cfg and in
 	// the environment, so --mode=worker keeps its identity and does not hand
@@ -321,7 +352,7 @@ func run() int {
 		WorkerID:    cfg.WorkerID,
 		Zone:        cfg.WorkerZone,
 		Concurrency: cfg.WorkerConcurrency,
-	}, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isoStatus), server.WithSharedBrowser(cfg.SharedBrowser), server.WithSharedBrowserLockTimeout(cfg.SharedBrowserLockTimeout))
+	}, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithExecPrivilege(priv), server.WithIsolationStatus(isoStatus), server.WithSharedBrowser(cfg.SharedBrowser), server.WithSharedBrowserLockTimeout(cfg.SharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
 	defer srv.Close()
 	if cfg.Mode == "worker" {
 		log.Printf("ARTEX %s worker %s zone=%s concurrency=%d (data=%s)", version, cfg.WorkerID, cfg.WorkerZone, cfg.WorkerConcurrency, cfg.DataDir)
@@ -364,9 +395,10 @@ func run() int {
 	}
 
 	log.Println("shutting down...")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
+	_ = srv.Wait(shutdownCtx)
 	return code
 }
 
@@ -430,5 +462,47 @@ func runRotateSecrets(oldPath, newPath string) int {
 		return 1
 	}
 	log.Printf("[rotate-secrets] completed: rotated_values=%d auth_password_version=%d", rotated, pwdVer)
+	return 0
+}
+
+func runExportEgressGuardScope(tasksCSV string, out io.Writer) int {
+	var taskIDs []int64
+	for _, part := range strings.Split(tasksCSV, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		id, err := strconv.ParseInt(part, 10, 64)
+		if err != nil || id <= 0 {
+			log.Printf("[egress-guard-export] invalid task id %q in -export-egress-guard-tasks", part)
+			return 2
+		}
+		taskIDs = append(taskIDs, id)
+	}
+	if strings.TrimSpace(tasksCSV) != "" && len(taskIDs) == 0 {
+		log.Printf("[egress-guard-export] -export-egress-guard-tasks names no task")
+		return 2
+	}
+	dsn, _, err := config.PostgresDSN()
+	if err != nil {
+		log.Printf("[egress-guard-export] database DSN unavailable: %v", err)
+		return 1
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		log.Printf("[egress-guard-export] open database failed: %v", err)
+		return 1
+	}
+	defer pg.Close()
+
+	scope, err := server.ExportEgressGuardScope(pg, taskIDs)
+	if err != nil {
+		log.Printf("[egress-guard-export] export failed, nothing written: %v", err)
+		return 1
+	}
+	if err := scope.Render(out); err != nil {
+		log.Printf("[egress-guard-export] write failed: %v", err)
+		return 1
+	}
 	return 0
 }

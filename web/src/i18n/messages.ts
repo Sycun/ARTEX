@@ -39,6 +39,19 @@ export const messages = {
   "common.previous": ["上一页", "Previous page"],
   "common.next": ["下一页", "Next page"],
   "common.version": ["版本", "Version"],
+  "posture.targetGateUnavailable": [
+    "目标门禁状态暂不可用，继续操作前请先核查任务配置。",
+    "Target-gate status is unavailable. Check task settings before proceeding.",
+  ],
+  "posture.targetGateWarning": [
+    "当前有 {{count}} 个未完成任务未启用目标审批（其中 {{optOut}} 个显式关闭），其它网络隔离策略独立生效。",
+    "Target approvals are off for {{count}} unfinished tasks ({{optOut}} explicit opt-outs). Other network controls apply separately.",
+  ],
+  "posture.viewTasks": ["查看任务", "View tasks"],
+  "posture.isolationDegraded": [
+    "Agent 隔离处于降级模式：工具与终端将以主服务进程身份运行，可能读取本地密钥、配置或数据库凭据。",
+    "Agent isolation is degraded: agent shells, tools and file tools run with the server's identity and may read its keys, config and database credentials.",
+  ],
   "meta.title": ["ARTEX — 自主渗透测试控制台", "ARTEX — Autonomous Pentesting Console"],
   "meta.description": ["LLM 驱动的自主渗透测试系统控制台", "An LLM-powered autonomous penetration testing console"],
   "language.label": ["语言", "Language"],
