@@ -10,5 +10,6 @@ export function useDateLocale() {
   return {
     locale,
     dateLocale: locale === "en" ? enUS : zhCN,
+    datePattern: locale === "en" ? "MMM d, yyyy" : "yyyy年M月d日",
   };
 }

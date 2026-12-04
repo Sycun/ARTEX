@@ -149,6 +149,8 @@ export ARTEX_TRAFFIC_STORE=pg
 | `--shared-browser` | `ARTEX_SHARED_BROWSER` | `false` | 启用宿主机共享 Chromium 实例与控制台 `/function/browser` 实时画面协同 |
 | `--shared-browser-port` | — | `9222` | 共享浏览器 CDP 监听端口 |
 | `--shared-browser-display` | `ARTEX_SHARED_BROWSER_DISPLAY` | 空（Headless） | 可选 Linux Xvfb `DISPLAY`（有头调试时指定） |
+| `--rotate-secrets` | — | `false` | 使用新主密钥离线轮换数据库中全部 `secret.key` 静态加密列后安全退出 |
+| `--export-egress-guard-scope` | — | `false` | 导出已审批任务范围域名列表（供 `egress-guard/export-scope.sh` 生成 CoreDNS 白名单）后退出 |
 
 ### 核心环境变量
 
@@ -183,6 +185,12 @@ export ARTEX_TRAFFIC_STORE=pg
 | `ARTEX_TRANSPARENT_TCP_ENABLED` / `ARTEX_TRANSPARENT_TCP_ADDR` | 关闭 / `127.0.0.1:1081` | Linux 专用，设为 `1` 启用透明 TCP 入站录制（需宿主机重定向规则） |
 | `ARTEX_CONTEXT_TELEMETRY` | 关闭 | 设为 `1` 记录脱敏后的每轮 LLM 上下文大小遥测至 `llm_context` 表 |
 | `ARTEX_CACHE_PREFIX` | 关闭 | 设为 `1` 启用 Worker System Prompt 静态/动态缓存前缀拆分 |
+| `ARTEX_SANDBOX` | `off` | 容器沙箱模式：`off`（默认）、`optional`、`required`（搭配 `docker-compose.sandbox.yml` 强制启用） |
+| `ARTEX_RUNNER_URL` / `ARTEX_RUNNER_TOKEN` | 空 | `artex-runner` 守护进程地址与鉴权令牌（支持 Docker 与 Kubernetes Job 后端） |
+| `ARTEX_TASK_DNS` | 空 | 容器沙箱自定义任务级 DNS 解析器地址 |
+| `ARTEX_LLM_PRIVATE_ENDPOINTS` | 关闭 | 设为 `1` 才允许 LLM / 探针 / 被动同步自定义端点访问内网或回环地址（默认 SSRF 防护拦截） |
+| `ARTEX_GHIDRA_URL` | 空 | 可选加固版 Ghidra 反编译侧车地址（见 `docker-compose.ghidra.yml` 与 `docs/ghidra.md`） |
+| `VERTEX_PROJECT` / `VERTEX_LOCATION` / `GOOGLE_APPLICATION_CREDENTIALS` | 空 / `global` / 空 | Google Cloud Vertex AI（Claude & Gemini）配置与 ADC 凭据路径 |
 
 ### 升级与兼容注意事项
 * **单机首装 vs 企业 SSO**：`ARTEX_ENTERPRISE=1` 时跳过一次性 `setup_token`；单机全新部署初始化 `/setup` 需从服务端标准错误输出读取 `Setup token`。
@@ -221,6 +229,27 @@ export ARTEX_TRAFFIC_STORE=pg
 * **单漏洞 Markdown 导出与全量分页（RuoJi PR #127 / #104）**：漏洞详情页支持一键导出含 Mermaid 溯源图、概览、流量证据与完整报告的 Markdown 文件；仪表盘、任务漏洞列表与缺失技能统计升级为无截断服务端分页并完整遵循企业项目隔离与证据脱敏。
 * **S3 单遍流式分片上传与内嵌前端缓存优化**：`storage.S3Store` 在对象超过 16MiB 时单遍流式分片上传（不再双读临时文件），失败或取消自动 Abort 残留分片；`embedui` 静态资源对 `/_next/static/*` 下发长期 `immutable` 缓存、HTML 壳使用 `no-cache`，支持 `Accept-Encoding` 权重协商 gzip、`HEAD` 空包体与企业动态路由壳兜底。
 * **前端历史导航与交互增强**：全站 Tab、会话选区、工作区目录与流量/命令/LLM 记录抽屉全面接入 URL 查询参数历史栈（前进/后退/刷新精确还原），新增自定义 OpenAI 兼容接口预设、服务资产 `httpHref` 协议白名单校验、Bash 退出码 `127` 诊断提示与 `Neon` 主题预设。
+
+---
+
+## R4 上游双源融合（RuoJi6 + BaaRai）
+
+* **BaaRai 容器沙箱体系（Docker + Kubernetes 双后端，`sandbox/`）**：
+  * 提供 `cmd/artex-runner`、`cmd/artex-egress-proxy` 与 `cmd/artex-exec-wrap` 三套独立组件及生产级编排 [docker-compose.sandbox.yml](file:///Users/sycpro/artex/docker-compose.sandbox.yml)（完整部署说明见 [docs/SANDBOX.md](file:///Users/sycpro/artex/docs/SANDBOX.md)）。
+  * 支持 `--cap-drop=ALL`、只读根文件系统、`pids_limit` / CPU / 内存配额、任务级工作区挂载与受控出口代理；自定义命令/Python 工具、内置 WebFetch 重定向校验及漏洞复测（`finding_retest`）统一接入沙箱边界，优雅停机通过 `Engine.Wait` / `Server.Wait` 排空在途执行。
+* **目标门禁态势、审批范围冻结与工作区防竞态加固**：
+  * 新增已审批资产范围冻结标记（`approved_by_operator`）与按任务细粒度出网例外（`task_scope_egress`），配合 `--export-egress-guard-scope` 导出可信 DNS 白名单；新增 `GET /api/target-gate/posture` 与顶部态势告警横幅（企业模式下按当前租户可见项目严格过滤，未登录响应强制 `Cache-Control: no-store`）。
+  * LLM 运行时连接、Vertex `token_uri` 与 FOFA 自定义端点全面接入拨号期 SSRF 守卫（拦截回环、内网、链路本地与云元数据地址）；任务文件浏览与归档打包全面采用 `os.Root` 防符号链接/TOCTOU 竞态，备份恢复防截断损坏，`secret.key` 支持 `--rotate-secrets` 离线全表轮换，私有运行目录统一收紧至 `0700`/`0600`。
+* **引擎自愈、预算闭环与持久化意图结算**：
+  * Planner 退避自愈状态机（`planner_progress`）持久化并在任务详情可视化；补齐对话/复测/重开预算记账闭环与启动恢复；进程中断遗留的 `running` 意图重启后先进入 `settling` 持久化结算总结再归档，避免半途探索上下文丢失；`enrich` HTTP 探针新增挑战页与纯 JS 风控壳识别。
+* **多模型与企业实用工具链扩展**：
+  * **Google Cloud Vertex AI**：新增第 8 种 LLM 格式 `vertex`（支持 Vertex Claude 与 Gemini，兼容 API Key 与 GCP ADC 服务账号鉴权）。
+  * **MCP 漏洞详情与统一编号展示**：对外 `/mcp` 新增 `get_finding` 工具（企业模式下自动执行 `enterprise.Sanitize` 脱敏），全站 11 处漏洞标题统一呈现 `#id 名称`。
+  * **FOFA 被动资产同步、Slack 通知、自建 SearXNG 搜索与可选 Ghidra 侧车**：新增 `/function/fofa` 被动测绘预览与导入、Slack Webhook 通知渠道、SearXNG 自建元搜索后端（[docker-compose.searxng.yml](file:///Users/sycpro/artex/docker-compose.searxng.yml) / [docs/searxng.md](file:///Users/sycpro/artex/docs/searxng.md)）以及可选加固版 Ghidra 反编译侧车（[docker-compose.ghidra.yml](file:///Users/sycpro/artex/docker-compose.ghidra.yml) / [docs/ghidra.md](file:///Users/sycpro/artex/docs/ghidra.md)）。
+* **定时日历工作台、按任务/会话/计划代理池路由与 `@task` / `@schedule` 引用**：
+  * `/function/schedules` 升级为日/周/月泳道/年/议程多视图交互式日历（支持拖拽调时、跨夜排期、服务器/北京/本地时钟基准切换），并开放 `list_task_schedules` / `create_task_schedule` / `update_task_schedule` / `delete_task_schedule` 对话工具。
+  * 支持按任务、对话会话或计划任务独立绑定出口路由（继承全局 / 强制直连 / 代理池自动轮换 / 指定节点或自定义 URL），经 `traffic` 上下文标记在抓包开启与关闭两种路径下实时热生效（自动剥离内部 `Proxy-Authorization` 标记，绝不外泄至目标站点），并开放 `list_proxy_pool` / `set_task_proxy` 工具与 `@task`、`@schedule` 引用（企业模式下按项目权限严格过滤）。
+  * 修复漏洞列表工具栏窄屏裁剪，并为漏洞复现请求/响应包查看器恢复独立滚动上限与大包截断“加载更多”分页。
 
 ---
 

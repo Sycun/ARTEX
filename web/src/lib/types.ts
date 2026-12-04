@@ -73,6 +73,7 @@ export interface Task {
   company_ids?: number[]; // associated company scopes; current company assets join the task at creation
   share_global_assets?: boolean; // opt-in global asset visibility; default false
   coverage_enabled?: boolean; // 资产覆盖度功能开关(创建时定,默认开)；false=不计算/不展示覆盖度
+  target_gate?: boolean;
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   proxy_route?: TaskProxyRoute;
 }
