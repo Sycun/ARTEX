@@ -432,7 +432,7 @@ func (s *Server) testEgressProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	configuredProxy := strings.TrimSpace(req.GlobalProxy)
-	if strings.Contains(configuredProxy, "***") || strings.Contains(configuredProxy, "******") {
+	if configuredProxy == "__masked__" || strings.Contains(configuredProxy, "***") || strings.Contains(configuredProxy, "******") {
 		configuredProxy = s.m.GlobalProxy()
 	}
 	// 表单值 ≠ 已保存值时，② 仍按表单值测，但 agent 走的是已保存值——必须提示。

@@ -322,6 +322,7 @@ function TaskDetailInner() {
   const [pendingAgentNames, setPendingAgentNames] = React.useState<string[]>([]);
   const [profiles, setProfiles] = React.useState<LLMProfile[]>([]);
   const [archiving, setArchiving] = React.useState(false);
+  const [resumingPlanning, setResumingPlanning] = React.useState(false);
 
   React.useEffect(() => {
     api
@@ -412,6 +413,20 @@ function TaskDetailInner() {
     }
   }
 
+  async function resumePlanning() {
+    setResumingPlanning(true);
+    try {
+      await api.controlTask(id, "resume_planning");
+      setPaused(false);
+      toast.success(ui("screen.51dbbc96e3cd1a"));
+      load();
+    } catch (e) {
+      toast.error(ui("screen.37cdfdb143a7a8") + (e as Error).message);
+    } finally {
+      setResumingPlanning(false);
+    }
+  }
+
   async function archiveTask() {
     if (!task || archiving) return;
     setArchiving(true);
@@ -450,6 +465,10 @@ function TaskDetailInner() {
   if (archiveLifecycleEligible && task.archive_blocked_by_task_id) {
     archiveDisabledReason = ui("screen.f65d5cbeae1f2c", { v0: task.archive_blocked_by_task_id });
   }
+  const planning =
+    !terminal && task.planning && ["stalled", "retrying", "needs_attention"].includes(task.planning.state)
+      ? task.planning
+      : null;
   const engineMode = paused ? "paused" : (task.engine_mode ?? "idle");
   let controlVariant: "default" | "secondary" | "outline" = "outline";
   let controlIcon = <PauseIcon data-icon="inline-start" />;
@@ -508,6 +527,29 @@ function TaskDetailInner() {
             value={terminal ? task.status : engineMode}
             dot
           />
+          {planning && (
+            <>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex">
+                    <StatusBadge domain="planning" value={planning.state} dot />
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent className="max-w-sm break-words">{planning.reason}</TooltipContent>
+              </Tooltip>
+              {!paused && !(bench?.active && !bench.can_run) && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void resumePlanning()}
+                  disabled={resumingPlanning}
+                >
+                  {resumingPlanning ? <Spinner data-icon="inline-start" /> : <PlayIcon data-icon="inline-start" />}
+                  {ui("taskUI.resumePlanning")}
+                </Button>
+              )}
+            </>
+          )}
           {!(bench?.active && !bench.can_edit) &&
             (canArchive ? (
               <AlertDialog>

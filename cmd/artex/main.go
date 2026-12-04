@@ -23,6 +23,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/config"
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/artex/selfupdate"
 	"github.com/Autumn-27/artex/server"
@@ -83,6 +84,9 @@ type runtimeConfig struct {
 	DevNoIsolation           bool
 	SharedBrowser            bool
 	SharedBrowserLockTimeout time.Duration
+	RotateSecrets            bool
+	RotateOldSecretFile      string
+	RotateNewSecretFile      string
 }
 
 func parseRuntimeConfig(fs *flag.FlagSet, args []string, getenv func(string) string) (runtimeConfig, error) {
@@ -98,6 +102,9 @@ func parseRuntimeConfig(fs *flag.FlagSet, args []string, getenv func(string) str
 	devNoIsolation := fs.Bool(server.DevNoIsolationFlag, false, "DEVELOPMENT ONLY: allow startup on Linux as root if the agent isolation self-test fails")
 	sharedBrowser := fs.Bool("shared-browser", false, "opt-in shared Chromium for live view and operator takeover (env ARTEX_SHARED_BROWSER)")
 	sharedBrowserLock := fs.Duration("shared-browser-lock-timeout", server.DefaultSharedBrowserLockTimeout, "idle operator lock timeout (env ARTEX_SHARED_BROWSER_LOCK_TIMEOUT)")
+	rotateSecrets := fs.Bool("rotate-secrets", false, "re-encrypt database secrets from -rotate-old-secret-file to -rotate-new-secret-file, invalidate active JWT sessions, and exit")
+	rotateOldSecretFile := fs.String("rotate-old-secret-file", "", "path to current secret.key (used with -rotate-secrets)")
+	rotateNewSecretFile := fs.String("rotate-new-secret-file", "", "path to staged new secret.key (used with -rotate-secrets)")
 	if err := fs.Parse(args); err != nil {
 		return runtimeConfig{}, err
 	}
@@ -121,6 +128,9 @@ func parseRuntimeConfig(fs *flag.FlagSet, args []string, getenv func(string) str
 		DevNoIsolation:           *devNoIsolation,
 		SharedBrowser:            *sharedBrowser,
 		SharedBrowserLockTimeout: *sharedBrowserLock,
+		RotateSecrets:            *rotateSecrets,
+		RotateOldSecretFile:      *rotateOldSecretFile,
+		RotateNewSecretFile:      *rotateNewSecretFile,
 	}
 	if v := strings.TrimSpace(getenv("ARTEX_SHARED_BROWSER")); v == "1" || strings.EqualFold(v, "true") {
 		cfg.SharedBrowser = true
@@ -184,6 +194,9 @@ func run() int {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())
 		return 2
+	}
+	if cfg.RotateSecrets {
+		return runRotateSecrets(cfg.RotateOldSecretFile, cfg.RotateNewSecretFile)
 	}
 
 	// hand the build version and source revision to the server package so the
@@ -279,7 +292,7 @@ func run() int {
 		SkillDir:   skillDir,
 		DSN:        dsn,
 	})
-	isoStatus, err := server.EnforceIsolation(runtime.GOOS, priv, selfTestErr, cfg.DevNoIsolation)
+	isoStatus, err := server.EnforceIsolation(runtime.GOOS, priv, selfTestErr, cfg.DevNoIsolation || server.AllowUnisolatedFromEnv())
 	if err != nil {
 		log.Printf("[isolation] %v", err)
 		return 1
@@ -370,4 +383,52 @@ func shutdownContext(signalCtx context.Context) (context.Context, context.Cancel
 		}
 	}()
 	return ctx, shutdown
+}
+
+func runRotateSecrets(oldPath, newPath string) int {
+	if strings.TrimSpace(oldPath) == "" || strings.TrimSpace(newPath) == "" {
+		log.Printf("[rotate-secrets] both -rotate-old-secret-file and -rotate-new-secret-file are required")
+		return 2
+	}
+	oldRaw, err := os.ReadFile(oldPath)
+	if err != nil {
+		log.Printf("[rotate-secrets] read old secret key failed (%s): %v", oldPath, err)
+		return 1
+	}
+	newRaw, err := os.ReadFile(newPath)
+	if err != nil {
+		log.Printf("[rotate-secrets] read new secret key failed (%s): %v", newPath, err)
+		return 1
+	}
+	oldKey, err := db.ParseSecretKey(string(oldRaw))
+	if err != nil {
+		log.Printf("[rotate-secrets] invalid old secret key: %v", err)
+		return 1
+	}
+	newKey, err := db.ParseSecretKey(string(newRaw))
+	if err != nil {
+		log.Printf("[rotate-secrets] invalid new secret key: %v", err)
+		return 1
+	}
+	dsn, _, err := config.PostgresDSN()
+	if err != nil {
+		log.Printf("[rotate-secrets] database DSN unavailable: %v", err)
+		return 1
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		log.Printf("[rotate-secrets] open database failed: %v", err)
+		return 1
+	}
+	defer pg.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	rotated, pwdVer, err := pg.RotateSecretKey(ctx, oldKey, newKey, true)
+	if err != nil {
+		log.Printf("[rotate-secrets] database secret rotation failed: %v", err)
+		return 1
+	}
+	log.Printf("[rotate-secrets] completed: rotated_values=%d auth_password_version=%d", rotated, pwdVer)
+	return 0
 }

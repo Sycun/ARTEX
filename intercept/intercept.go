@@ -904,6 +904,11 @@ func ruleMatches(r compiledRule, toolName string, input []byte) bool {
 				return true
 			}
 		}
+		if r.Action == "deny" || r.Action == "ask" {
+			if decoded, ok := bashDecodedInput(toolName, input); ok && r.matchString(decoded) {
+				return true
+			}
+		}
 	}
 	return false
 }

@@ -76,11 +76,33 @@ type TaskDTO struct {
 	WorkerTargetCount  int                `json:"worker_target_count"` // desired worker slots
 	Zone               string             `json:"zone"`
 
-	NoResultSeconds     int    `json:"no_result_seconds"`
-	NoResultMinFindings int    `json:"no_result_min_findings"`
-	NoResultMinSeverity string `json:"no_result_min_severity"`
-	StopReason          string `json:"stop_reason"`
-	OutputLanguage      string `json:"output_language"` // "zh" or "en": the language the task's LLM agents write in
+	NoResultSeconds     int          `json:"no_result_seconds"`
+	NoResultMinFindings int          `json:"no_result_min_findings"`
+	NoResultMinSeverity string       `json:"no_result_min_severity"`
+	StopReason          string       `json:"stop_reason"`
+	OutputLanguage      string       `json:"output_language"` // "zh" or "en": the language the task's LLM agents write in
+	Planning            *PlanningDTO `json:"planning,omitempty"`
+}
+
+// PlanningDTO is a task's planner_progress row: state, why, the consecutive
+// failures on unchanged input, and when planning is next checked.
+type PlanningDTO struct {
+	State       string  `json:"state"`
+	Reason      string  `json:"reason"`
+	Failures    int     `json:"failures"`
+	NextCheckAt *string `json:"next_check_at"`
+}
+
+func planningDTO(p db.PlanningProgress) *PlanningDTO {
+	if p.State == "" {
+		return nil
+	}
+	out := &PlanningDTO{State: p.State, Reason: p.Reason, Failures: p.Failures}
+	if p.NextCheck != nil {
+		next := rfc3339(*p.NextCheck)
+		out.NextCheckAt = &next
+	}
+	return out
 }
 
 type ProxyReconnectDTO struct {

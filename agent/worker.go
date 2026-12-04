@@ -433,6 +433,17 @@ func renderWorkerGraphOverview(data map[string]any, env dataEnvelope) string {
 	// coverage 是给规划者判断「哪类测得少 / 要不要扩范围」的信号，与 worker「只做领到的
 	// 那条意图、别追未覆盖的点」的职责边界相悖 → 从 worker 视图里剔除。
 	delete(data, "coverage")
+	delete(data, "planning_continuations")
+	delete(data, "planning_continuations_error")
+	if digests, ok := data["cold_digests"].([]map[string]any); ok {
+		for _, digest := range digests {
+			if body, ok := digest["body"].(string); ok && len([]rune(body)) > 300 {
+				digest["body"] = string([]rune(body)[:300]) + "…"
+				digest["body_truncated"] = true
+			}
+		}
+		data["cold_digest_instruction"] = "Historical digest previews are bounded. Use expand_digest(id) and node_detail(member_id) only when relevant to your assigned intent. Referenced intent evidence is supplied separately."
+	}
 	sections := renderOverviewSections(data, env)
 	if sections == "" {
 		return ""
@@ -500,7 +511,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// 混入 per-intent 易变数据、失去跨意图缓存复用；这是刻意的取舍（意图丢失比省 token 严重得多）。
 	// 与 planner「态势块放 user turn」分叉是有意的：planner 本身是产意图的那个、没有单一 mandate，
 	// worker 有。仅【全局态势 overview】留在启动 user 消息里——它可降级、容忍 stale，压掉无碍。
-	overview := renderWorkerGraphOverview(tsx.graphOverviewData(), newDataEnvelope())
+	workerEnv := newDataEnvelope()
+	overview := renderWorkerGraphOverview(tsx.graphOverviewDataFor(ctx, false), workerEnv)
+	overview += workerEnv.wrap("intent_references", tsx.renderIntentReferences(ctx, intent.ID))
 	proxyAddr := w.proxyAddr
 	if w.proxyAddrFn != nil {
 		proxyAddr = w.proxyAddrFn()

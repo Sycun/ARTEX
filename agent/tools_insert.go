@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
+	"log/slog"
 	"net/url"
 	"strconv"
 	"strings"
@@ -31,7 +31,7 @@ func assetInterceptCandidates(item assetInputItem) (domains, ips, urls []string)
 	if item.URL != "" {
 		if u, err := url.Parse(item.URL); err == nil {
 			if h := u.Hostname(); h != "" {
-				if net.ParseIP(h) != nil {
+				if _, ok := db.CanonicalInterceptIP(h); ok {
 					add(&ips, h)
 				} else {
 					add(&domains, h)
@@ -245,15 +245,21 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 			var results []result
 			var errs []errEntry
 
-			// 资产闸门规则一次性载入；读取失败则跳过判定（不阻断插入）。
-			// 拦截规则 = 全局 ∪ 任务级 block；允许规则 = 任务级 allow。
-			blockRules, _ := t.as.ListAssetInterceptRules()
+			// 拦截规则 = 全局 ∪ 任务级 block；允许规则 = 任务级 allow。规则读取失败时拒绝放行（Fail-closed）。
+			blockRules, err := t.as.ListAssetInterceptRules()
+			if err != nil {
+				slog.Warn("[insert_assets] intercept rules unavailable", "err", err)
+				return actool.Errorf("资产拦截规则读取失败，已拒绝写入"), nil
+			}
 			var allowRules []db.AssetInterceptRule
 			if t.taskID > 0 {
-				if tb, ta, err := t.as.TaskInterceptRulesSplit(t.taskID); err == nil {
-					blockRules = append(blockRules, tb...)
-					allowRules = ta
+				tb, ta, err := t.as.TaskInterceptRulesSplit(t.taskID)
+				if err != nil {
+					slog.Warn("[insert_assets] task intercept rules unavailable", "err", err)
+					return actool.Errorf("资产拦截规则读取失败，已拒绝写入"), nil
 				}
+				blockRules = append(blockRules, tb...)
+				allowRules = ta
 			}
 
 			for i, item := range a.Assets {
@@ -683,6 +689,7 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// search_all_worker_traces：不必先知道 intent_id，按关键字全局捞命中步骤；
 		// get_worker_trace：锁定某条 work 后列步骤/就地搜/取完整内容。
 		t.searchAllWorkerTraces(), t.getWorkerTrace(),
+		t.getIntentContext(),
 		// node_detail：worker 拿到 intent_id/节点 id 后可查该节点完整详情（配合上面的回看）。
 		t.nodeDetail(),
 		// 以下工具仍【不给】worker，只留给 planner/main（读上下文、跨 work 复盘是规划职责，

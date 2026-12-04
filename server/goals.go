@@ -215,7 +215,7 @@ func (s *Server) admitTaskWhenScheduledWithGenerationChecked(t *Task, mode strin
 		}
 	}
 	wasTerminal := isTerminalStatus(lifecycle.Status)
-	if err := revivalBlocked(lifecycle.Status, s.engine.isSettling(t.ID), blockTimeoutRevive, wasTerminal && s.engine.budgetBlocksClaim(t.ID)); err != nil {
+	if err := revivalBlocked(lifecycle.Status, s.engine.isSettling(t.ID), blockTimeoutRevive, wasTerminal && s.engine.budgetBlocksPlan(t.ID)); err != nil {
 		return false, err
 	}
 	wasPaused := lifecycle.Paused || s.engine.IsPaused(t.ID)
@@ -290,6 +290,11 @@ func (s *Server) admitTaskWhenScheduledWithGenerationChecked(t *Task, mode strin
 			s.engine.Resume(t)
 		}
 		return false, err
+	}
+	if wasPaused {
+		// Leaving a pause credits the paused interval onto deadline_at; the
+		// engine's cached deadline must follow or it still fires at the old one.
+		s.engine.refreshTaskDeadline(t)
 	}
 	if lifecycle.Status == "timeout" && status == "running" {
 		// ApplyTaskAdmission reset this timed-out run's persisted clock. Clear the

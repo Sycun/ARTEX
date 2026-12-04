@@ -11,7 +11,7 @@ import (
 // plannerRoundInput assembles one planning round's user message. The operator
 // goal is restated after the situational data.
 func plannerRoundInput(lead, situational, todos, goal, constraints string) string {
-	return lead + situational + "\n\nJudge the goals from the situation above. When a goal is [truly met] (the goal's deliverable obtained / the goal's vulnerability confirmed), mark each with prove_goal. **Hard floor: as long as the goal is unmet and there are currently no open or running intents (frontier_open=0 and running_intents is empty), this round must produce at least one intent advancing toward the goal — at that point there is no running work to wait for and no queued direction, so producing 0 intents = the task stalls. Only when open/running intents are already advancing, or the goal is met, may this round produce no new intents.**" +
+	return lead + situational + "\n\nJudge the goals from the situation above. When a goal is [truly met] (the goal's deliverable obtained / the goal's vulnerability confirmed), mark each with prove_goal. **Round acceptance: dispatch useful work or register a validated prerequisite wait when the goal remains unmet and the queue is empty.**" +
 		statefulLeasePrompt + todos + plannerGoalAnchor(goal, constraints)
 }
 
@@ -113,6 +113,9 @@ func envelopeRenderTriggers(evs []TriggerEvent, env dataEnvelope, look triggerLo
 			b.WriteString(fmt.Sprintf("\n- The human deleted this goal: %s — the goal has been removed; re-judge the remaining goals/directions accordingly (no need to dispatch intents for it anymore).", ev.Detail))
 		case "goal_edited":
 			b.WriteString(fmt.Sprintf("\n- The human edited a goal, from \"%s\" to \"%s\" — please adjust exploration directions to the new goal (stop dispatching the old directions if they no longer apply).", ev.OldGoal, ev.NewGoal))
+		case "planning_recovery":
+			b.WriteString("\nThe previous round left no executable work. Dispatch useful authorized work or report a validated wait.\n")
+			b.WriteString(env.wrap("planning_recovery", ev.Detail))
 		case "finding":
 			b.WriteString(fmt.Sprintf("\n- The worker of intent #%d reported a finding:\n%s\n%s", ev.IntentID,
 				env.wrap("intent_summary", look.summary(ev.IntentID)), env.wrap("finding", ev.Detail)))

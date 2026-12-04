@@ -2,8 +2,8 @@ package server
 
 import (
 	"fmt"
-	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
@@ -139,16 +139,40 @@ func validateAssetInterceptRuleReq(req *assetInterceptRuleReq) error {
 		return fmt.Errorf("pattern 不能为空")
 	}
 	switch req.Kind {
-	case "exact_domain", "exact_url", "fuzzy_domain", "fuzzy_ip", "fuzzy_url":
-		// free-form, no format check
+	case "exact_domain":
+		d, err := db.ValidInterceptDomain(req.Pattern)
+		if err != nil {
+			return fmt.Errorf("exact_domain 不是有效域名：%q %v", req.Pattern, err)
+		}
+		req.Pattern = d
+	case "fuzzy_domain":
+		d, err := db.ValidFuzzyDomainPattern(req.Pattern)
+		if err != nil {
+			return fmt.Errorf("fuzzy_domain 不是有效域名模式：%q %v", req.Pattern, err)
+		}
+		req.Pattern = d
+	case "domain_suffix":
+		d, err := db.ValidDomainSuffixPattern(req.Pattern)
+		if err != nil {
+			return fmt.Errorf("domain_suffix 不是有效域名（如 example.com）：%q %v", req.Pattern, err)
+		}
+		req.Pattern = d
 	case "exact_ip":
-		if net.ParseIP(req.Pattern) == nil {
+		ip, ok := db.CanonicalInterceptIP(req.Pattern)
+		if !ok {
 			return fmt.Errorf("exact_ip 不是有效 IP 地址：%s", req.Pattern)
 		}
+		req.Pattern = ip
+	case "fuzzy_ip":
+		req.Pattern = strings.ToLower(req.Pattern)
 	case "cidr":
-		if _, _, err := net.ParseCIDR(req.Pattern); err != nil {
+		p, err := netip.ParsePrefix(req.Pattern)
+		if err != nil {
 			return fmt.Errorf("cidr 不是有效网段（形如 192.168.0.0/16）：%s", req.Pattern)
 		}
+		req.Pattern = p.Masked().String()
+	case "exact_url", "fuzzy_url":
+		// free-form, no format check
 	default:
 		return fmt.Errorf("kind 无效：%s", req.Kind)
 	}

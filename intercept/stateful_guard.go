@@ -482,7 +482,8 @@ var (
 	// A short flag takes its value attached or separate (-d@body.json, -d'{}').
 	// --json, curl -T/--upload-file and wget's --post-data/--post-file send a
 	// body too. -T is read only after curl: wget -T is a timeout.
-	mutatingBodyFlagRe   = regexp.MustCompile(`(?:^|\s)(?:-d|-F|--data[\w-]*|--json|--form[\w-]*|--upload-file|--post-data|--post-file)(?:[\s=@'"{\\]|$)|\bcurl\b[^;&|]*\s-T(?:\s|$)`)
+	mutatingBodyFlagRe   = regexp.MustCompile(`(?:^|\s)(?:-d|-F|--data[\w-]*|--json|--form[\w-]*|--upload-file|--post-data|--post-file)(?:[\s=@'"{\\]|$)`)
+	curlAttachedBodyRe   = regexp.MustCompile(`\bcurl\b[^;&|]*\s-[dFT]`)
 	mutatingScriptCallRe = regexp.MustCompile(`(?i)(?:\.(?:post|put|patch|delete)\s*\(|http\.Post|method\s*[=:]\s*["'](?:POST|PUT|PATCH|DELETE)["']|urlopen\s*\([^)]*data\s*=)`)
 	scriptURLRe          = regexp.MustCompile(`(?i)https?://[^\s"'<>\\)\]]+`)
 )
@@ -547,6 +548,7 @@ func ClassifyHTTPAction(toolName string, input json.RawMessage, renderedText str
 		}
 		mutating = mutatingMethodFlagRe.MatchString(text) ||
 			mutatingBodyFlagRe.MatchString(text) ||
+			curlAttachedBodyRe.MatchString(text) ||
 			mutatingScriptCallRe.MatchString(text)
 	}
 	return hosts, mutating

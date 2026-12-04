@@ -3,11 +3,20 @@ package server
 import (
 	"fmt"
 	"log"
+	"os"
 	"strings"
 )
 
 // DevNoIsolationFlag is the command-line flag of the development escape.
 const DevNoIsolationFlag = "dev-insecure-no-isolation"
+
+// AllowUnisolatedEnv is the environment alias for -dev-insecure-no-isolation.
+const AllowUnisolatedEnv = "ARTEX_ALLOW_UNISOLATED"
+
+// AllowUnisolatedFromEnv reports whether ARTEX_ALLOW_UNISOLATED=1 is set.
+func AllowUnisolatedFromEnv() bool {
+	return strings.TrimSpace(os.Getenv(AllowUnisolatedEnv)) == "1"
+}
 
 // The isolation modes the server reports.
 const (

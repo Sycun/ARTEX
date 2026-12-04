@@ -8,6 +8,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
@@ -23,6 +24,8 @@ import (
 // assets, judges whether the task goal is met, and emits 0..N exploration intents
 // into the frontier. It is the sole intent generator.
 type Planner struct {
+	runTimeout        time.Duration
+	settlementGrace   time.Duration
 	outputLang        string // see OutputLangDirective ("zh" or "en")
 	findingRecorder   FindingRecorder
 	triage            TriageClient
@@ -57,6 +60,8 @@ type Planner struct {
 func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int) *Planner {
 	return &Planner{prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns, todos: map[int64]*actool.TodoStore{}}
 }
+
+func (p *Planner) SetRunTimeout(run time.Duration) { p.runTimeout = run }
 
 func (p *Planner) SetCompactionWindowResolver(fn func() int) { p.windowFn = fn }
 
@@ -202,6 +207,9 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 			b.WriteString(fmt.Sprintf("\n- 人删除了该目标：%s —— 该目标已移除，请据此重判剩余目标/方向（不必再为它派意图）。", ev.Detail))
 		case "goal_edited":
 			b.WriteString(fmt.Sprintf("\n- 人修改了目标，由「%s」变为「%s」—— 请据新目标调整探索方向（原方向若已不适用请停派）。", ev.OldGoal, ev.NewGoal))
+		case "planning_recovery":
+			b.WriteString("\n- 上一轮未产出可执行工作且未登记合法等待前置。请补充有效探索方向，或调用 report_planning_wait 登记真实前置节点：\n")
+			b.WriteString(ev.Detail)
 		case "finding":
 			b.WriteString(fmt.Sprintf("\n- 意图 #%d（%s）的 worker 报告了一个 finding：%s", ev.IntentID, intentSummary(ts, ev.IntentID), ev.Detail))
 		case "cancelled":
@@ -308,8 +316,8 @@ const plannerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 任务目标：{{.Goal}}
 
 **本轮该产出几个意图（先想清楚这条）**：
-- **硬底线（最高优先）**：只要【目标未达成】且【当前没有任何 open 或 running 意图】（frontier_open=0 且 running_intents 为空），本轮就【必须】产出至少一个向目标推进的意图——没有在跑的 work 可等、也没有在排队的方向时，产出 0 意图=任务停摆；哪怕已知方向都只在 recent_done 里，也要据下面 done/exhausted/blocked 的判断另开一条或续派一条。
-- 硬底线之外，**产出 0 个意图是正常结果，但要有正当理由**（不是"少派更稳"的默认）：①**已覆盖**——你想到的方向都已被仍在 open/running 的意图处理（换措辞重复生成已存在的意图是严重错误）；②**等待依赖**——下一步依赖当前在跑 work 的产出、而它还没出来（此时硬派会让下游拿不到前置而空转，应等下次唤醒图更新后再派）。
+- **轮次验收（最高优先）**：只要【目标未达成】且【当前没有可立即运行或在跑的意图】，本轮必须产出至少一个不重复的有效探索方向，或调用 report_planning_wait 登记真实前置依赖 ID。严禁重复下发已暂停/定时排队的意图，也严禁将未达成的目标标为完成。
+- 轮次验收之外，**产出 0 个意图是正常结果，但要有正当理由**（不是"少派更稳"的默认）：①**已覆盖**——你想到的方向都已被仍在 open/running 的意图处理（换措辞重复生成已存在的意图是严重错误）；②**等待依赖**——下一步依赖当前在跑 work 的产出、而它还没出来（此时硬派会让下游拿不到前置而空转，应等下次唤醒图更新后再派）。
 - 反过来：确有【未覆盖、且不依赖在跑 work】的新方向，或目标未达成且范围内仍有未测面，就该派——别把 0 意图当偷懒的默认。
 
 **每次唤醒的决策流程**：
@@ -388,7 +396,7 @@ func hasNonEmptyGoalNodes(ts *db.ExplorationStore) bool {
 	return false
 }
 
-func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, goal string, triggers []TriggerEvent, emit func(db.Activity)) (met bool, reason string, err error) {
+func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, goal string, triggers []TriggerEvent, emit func(db.Activity)) (met bool, reason string, err error) {
 	if ts == nil {
 		msg := fmt.Sprintf("task %d: refusing to plan on empty context (exploration store is nil)", taskID)
 		log.Printf("[planner] %s", msg)
@@ -411,11 +419,11 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		return false, "", fmt.Errorf("%w: empty task goal and no goals", ErrPlannerEmptyContext)
 	}
 	goal = effectiveGoal
-	// cold-digest §2.3/§7: advance this task's planner-round counter, maintain the
-	// cold_since_round stamps, and (if a threshold is hit) kick off background
-	// compaction. Synchronous part is cheap (a few queries); the LLM compaction
-	// runs in a detached goroutine so it never adds latency to this round.
-	p.compactor.OnPlannerRound(ctx, ts)
+	before, err := ts.PlanningSnapshot(ctx)
+	if err != nil {
+		return false, "", err
+	}
+	// Compactor advances once in Plan, not on an internal retry.
 	tsx := NewToolSet(ts, "planner")
 	tsx.SetFindingRecorder(p.findingRecorder)
 	tsx.SetTriageClient(p.triage)
@@ -445,7 +453,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	// 只留静态规划正文。move-out 让 system 每轮稳定、更利于缓存；代价是若单轮变长，态势可能
 	// 被 compaction 压缩（planner 单轮通常短，风险低）。situational 会拼进下方 input。
 	env := newDataEnvelope()
-	situational := plannerSituational(triggers, storeTriggerLookup(ts), tsx.graphOverviewData(), env)
+	situational := plannerSituational(triggers, storeTriggerLookup(ts), tsx.graphOverviewDataFor(ctx, true), env)
 	// 任务级 deadline / 终局模式(经 ctx 注入,见 taskclock.go)。终局那一轮把任务超时
 	// planner 收尾词作为【本轮操作指令】拼进本轮 user 输入(随 situational),让它只做最后
 	// 目标判定、不产新意图。
@@ -453,6 +461,9 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	if tc.Final {
 		situational += "\n\n【任务终局收尾（本轮特殊指令，覆盖上面的常规规划流程）】：" + resolveTaskTimeoutWrapup("planner")
 	}
+	situational += plannerBudgetBlock(ctx)
+	budgetRound := budgetRoundFrom(ctx)
+	situational += tsx.coverageLedgerBlock(tc.Final || budgetRound.WrapUp, env)
 	sysBody := plannerSystem(goal, p.workDir, taskDir)
 	if p.wantConstraints() {
 		sysBody += constraintBlock(ts) // 操作约束(若有)注入系统提示,框定探索边界
@@ -461,7 +472,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	system, boundary := deferredSystemWithLang(sysBody, def, p.outputLang)
 	// planner 无自身墙钟预算;有 deadline 时把 MaxDuration 夹逼到剩余,让在跑的规划轮在
 	// 任务到点时进收尾(因超时→任务超时词,因步数→per-run 词)。
-	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, 0)
+	maxDur, clamped := clampMaxDuration(tc.DeadlineUnix, p.runTimeout)
 	settle := wrapupSettlement("planner", nil)
 	if tc.DeadlineUnix > 0 {
 		settle = wrapupSettlementForTask("planner", nil, clamped)
@@ -470,8 +481,9 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	if p.proxyAddrFn != nil {
 		proxyAddr = p.proxyAddrFn()
 	}
+	observedProvider := &planningProvider{Provider: p.prov, budget: budgetRound.Meter}
 	opts := agentcore.Options{
-		Provider:        p.prov,
+		Provider:        observedProvider,
 		SystemPrompt:    system,
 		DynamicBoundary: boundary,
 		Tools:           append(tools, deepSeekTools(p.webSearch)...),
@@ -491,8 +503,8 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		BashEnv:            proxyEnv(proxyAddr, p.proxyCACert), // Bash 子命令默认走代理+信任 CA
 		WorkingDir:         taskDir,                            // 本任务工作目录 <workDir>/tasks/<taskID>
 		ToolOutputDir:      TaskToolOutputDir(p.workDir, taskID, taskDir),
-		MaxTurns:           p.maxTurns, // 0 = unlimited (configurable in agent management)
-		MaxDuration:        maxDur,     // 0=不限;有 deadline 时=距 deadline 剩余
+		MaxTurns:           p.turnCap(ctx), // 0 = unlimited; clamped by task turn budget and forced wrap-up cap
+		MaxDuration:        maxDur,         // 0=不限;有 deadline 时=距 deadline 剩余
 		Compaction:         compactionConfig(p.compactionWindow()),
 		// 跨唤醒共享的规划待办：让串行链在多轮之间保留（session 是新的，store 不是）。
 		Todos: p.todoFor(ts.ID()),
@@ -504,6 +516,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		MaxTokens:               p.maxTokens(),    // 0 = 不发上限,由服务端默认值决定
 		UntrustedOutputBoundary: untrustedBoundaryEnabled(),
 	}
+	opts.Hooks = wrapPlannerBudgetHooks(opts.Hooks, budgetRound)
 	opts.Hooks = SpillHooks(opts.Hooks, opts.ToolOutputDir)
 	if p.tx != nil { // persist raw LLM conversation; one accumulating file per task's planner
 		opts.Transcript = p.tx
@@ -521,21 +534,32 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		lead = "本轮是**定时巡检（心跳到点）/无具体变动信号**的唤醒——图不一定有新变动。顺带复查在跑意图：长时间无进展或跑偏的用 steer_work 纠偏、方向整个错的用 kill_work 止损；再判定目标、决定是否补方向："
 		// 心跳/无变动唤醒时,若全图已无任何 open 或 running 意图 → 探索已停摆(没 worker 在跑、
 		// 也没排队方向)。明确告知 planner 并强制其本轮补出新方向,别只复查在跑意图后空转一轮。
-		if active, err := ts.HasActiveIntent(); err == nil && !active {
-			lead = "本轮是**定时巡检（心跳到点）**的唤醒,且当前**已没有任何 open 或 running 的意图**——没有 worker 在跑、也没有排队中的方向,探索已停摆。你**必须**在本轮产出一个或多个向目标推进、且与图中既有意图**互不重复**的新意图(不得产出 0 意图);先据下面的态势判定目标是否已达成,未达成则立即补方向："
+		if active, err := ts.HasRunnableOrRunningIntent(); err == nil && !active {
+			lead = "本轮是**定时巡检（心跳到点）**的唤醒,且当前**已没有可立即运行或在跑的意图**——没有 worker 在跑、也没有到期的方向,探索已停摆。请下发与既有意图互不重复的有效探索方向，或调用 report_planning_wait 登记真实前置节点；prove_goal 仅用于已有证据真正达成的目标："
 		}
 	}
-	input := lead + situational + "\n\n据上面的态势，判定目标。目标已【真正达成】（已拿到目标成果/已确认目标漏洞）时用 prove_goal 逐个标记。**硬底线：只要目标尚未达成、且当前没有任何 open 或 running 意图（frontier_open=0 且 running_intents 为空），本轮就必须产出至少一个向目标推进的意图——此时没有在跑的 work 可等、也没有在排队的方向，产出 0 意图=任务停摆。仅当已有 open/running 意图在推进、或目标已达成时，本轮才可以不产出新意图。**" +
-		renderPlannerTodos(opts.Todos.List())
+	input := lead + situational + "\n\n据上面的态势，判定目标。目标已【真正达成】（已拿到目标成果/已确认目标漏洞）时用 prove_goal 逐个标记。**轮次验收：目标尚未达成且无到期/在跑意图时，必须产出有效探索方向或调用 report_planning_wait 登记已核实的前置依赖。**" +
+		renderPlannerTodos(opts.Todos.List()) + "\n\n" + planningRoundContract
 	// MaxDuration 现在会在墙钟到点打断在跑工具并就地进收尾(在活 ctx 上),单轮卡死不再
 	// 绕过收尾,无需外部硬 ctx 兜底。ctx 只承载 pause / kill / shutdown。
-	_, _, err = captureRun(ctx, opts, input,
+	var toolErrors []string
+	_, terminal, err := captureRun(ctx, opts, input,
 		func(r db.Activity) {
+			if r.Kind == "tool_result" && len(toolErrors) < 4 && (r.IsError || (r.Tool == "add_intent" && strings.Contains(r.Detail, `"errors"`))) {
+				detail := r.Summary
+				if r.Detail != "" {
+					detail = truncOutput(r.Detail, 2000)
+				}
+				toolErrors = append(toolErrors, r.Tool+": "+detail)
+			}
 			if emit != nil {
 				r.Worker = "planner" // planner activity has no intent_id (it generates them)
 				emit(r)
 			}
 		})
+	if err == nil && !tsx.GoalMet && !tc.Final && !budgetRound.WrapUp && (budgetRound.Meter == nil || !budgetRound.Meter.Exhausted()) {
+		err = p.checkPlanningProgress(ctx, ts, tsx, before, terminal, observedProvider.refused.Load(), toolErrors)
+	}
 	return tsx.GoalMet, tsx.Reason, err
 }
 

@@ -73,6 +73,14 @@ export interface Task {
   company_ids?: number[]; // associated company scopes; current company assets join the task at creation
   share_global_assets?: boolean; // opt-in global asset visibility; default false
   coverage_enabled?: boolean; // 资产覆盖度功能开关(创建时定,默认开)；false=不计算/不展示覆盖度
+  planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
+}
+
+export interface TaskPlanning {
+  state: "active" | "waiting" | "stalled" | "retrying" | "needs_attention" | string;
+  reason: string;
+  failures: number;
+  next_check_at: string | null;
 }
 
 export interface TaskCategory {
@@ -1646,6 +1654,7 @@ export interface InterceptRule {
 // ---- Asset Intercept Rules（资产拦截：全局黑名单） ----
 export type AssetInterceptKind =
   | "exact_domain"
+  | "domain_suffix"
   | "exact_ip"
   | "exact_url"
   | "fuzzy_domain"

@@ -71,6 +71,16 @@ func ValidFindingStatus(s string) bool {
 	return false
 }
 
+// FindingStatusInvalidatesGoal reports whether a triage status means the
+// finding should be excluded from confirmed vulnerability deliverables.
+func FindingStatusInvalidatesGoal(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case FindingFalsePositive, FindingDuplicate, FindingIgnored:
+		return true
+	}
+	return false
+}
+
 // Finding severity levels (findings.severity).
 const (
 	SeverityCritical = "critical" // 严重

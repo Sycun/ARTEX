@@ -46,3 +46,19 @@ func RunInfoFrom(ctx context.Context) RunInfo {
 	}
 	return RunInfo{}
 }
+
+// SourceTasksFrom reads the trigger source task ids of a chat run.
+func SourceTasksFrom(ctx context.Context) []int64 {
+	ids, _ := ctx.Value(sourceTasksKey{}).([]int64)
+	return ids
+}
+
+// WithSourceTasks attaches the task ids whose trigger events started this chat run.
+func WithSourceTasks(ctx context.Context, ids []int64) context.Context {
+	if len(ids) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, sourceTasksKey{}, append([]int64(nil), ids...))
+}
+
+type sourceTasksKey struct{}

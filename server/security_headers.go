@@ -29,7 +29,7 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 		// SAMEORIGIN plus frame-ancestors 'self' does not affect fetch, SSE, or
 		// a top-level OIDC navigation.
 		h.Set("X-Frame-Options", "SAMEORIGIN")
-		h.Set("Content-Security-Policy", "frame-ancestors 'self'")
+		h.Set("Content-Security-Policy", "frame-ancestors 'self'; img-src 'self' data: blob:")
 		if s.isHTTPS(r) {
 			// Ignored by browsers over plain HTTP, so it only takes effect behind
 			// the TLS-terminating proxy this deployment is documented to use.

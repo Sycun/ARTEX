@@ -3,9 +3,116 @@ package db
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
+	"unicode"
+
+	"golang.org/x/net/idna"
 )
+
+func CanonicalInterceptDomain(s string) string {
+	d, _ := canonicalInterceptDomain(s)
+	return d
+}
+
+func canonicalInterceptDomain(s string) (d string, mapped bool) {
+	d = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s)), ".")
+	if d == "" {
+		return "", false
+	}
+	if ascii, err := idna.Lookup.ToASCII(d); err == nil && ascii != "" {
+		return ascii, true
+	}
+	return d, false
+}
+
+func ValidInterceptDomain(s string) (string, error) {
+	for _, r := range strings.TrimSpace(s) {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return "", fmt.Errorf("包含空白或控制字符")
+		}
+	}
+	d, mapped := canonicalInterceptDomain(s)
+	if d == "" {
+		return "", fmt.Errorf("域名为空")
+	}
+	if _, err := netip.ParseAddr(d); err == nil {
+		return "", fmt.Errorf("是 IP 地址（请使用 exact_ip 或 cidr）")
+	}
+	labels := strings.Split(d, ".")
+	for _, l := range labels {
+		if l == "" {
+			return "", fmt.Errorf("存在空标签（前导、连续或多余结尾点号）")
+		}
+	}
+	if len(labels) < 2 {
+		return "", fmt.Errorf("至少包含两个标签（如 example.com）")
+	}
+	if strings.Trim(labels[len(labels)-1], "0123456789") == "" {
+		return "", fmt.Errorf("末级标签全为数字（IP 请使用 exact_ip 或 cidr）")
+	}
+	if strings.ContainsAny(d, "*/:") {
+		return "", fmt.Errorf("包含 URL 或通配符字符（*、/ 或 :）")
+	}
+	if !mapped {
+		for _, r := range d {
+			if r > unicode.MaxASCII {
+				return "", fmt.Errorf("不是合法的国际化域名")
+			}
+		}
+		for _, l := range labels {
+			if strings.HasPrefix(l, "xn--") {
+				return "", fmt.Errorf("包含无效的 punycode 标签：%s", l)
+			}
+		}
+	}
+	return d, nil
+}
+
+func ValidFuzzyDomainPattern(s string) (string, error) {
+	t := strings.TrimSpace(s)
+	for _, r := range t {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return "", fmt.Errorf("包含空白或控制字符")
+		}
+	}
+	if strings.Contains(t, "..") {
+		return "", fmt.Errorf("存在连续点号")
+	}
+	d := CanonicalInterceptDomain(t)
+	if d == "" {
+		return "", fmt.Errorf("域名为空")
+	}
+	if strings.Contains(d, "..") {
+		return "", fmt.Errorf("存在连续点号")
+	}
+	return d, nil
+}
+
+func domainSuffixDomain(s string) string {
+	d := strings.TrimSpace(s)
+	if rest, ok := strings.CutPrefix(d, "*."); ok {
+		return rest
+	}
+	return strings.TrimPrefix(d, ".")
+}
+
+func DomainSuffixPattern(s string) string {
+	return CanonicalInterceptDomain(domainSuffixDomain(s))
+}
+
+func ValidDomainSuffixPattern(s string) (string, error) {
+	return ValidInterceptDomain(domainSuffixDomain(s))
+}
+
+func CanonicalInterceptIP(s string) (string, bool) {
+	a, err := netip.ParseAddr(strings.TrimSpace(s))
+	if err != nil {
+		return "", false
+	}
+	return a.Unmap().WithZone("").String(), true
+}
 
 // 资产拦截规则的匹配/执行层。asset_intercept.go 只负责规则存储，这里负责把
 // 「目标资产」的域名/IP/URL 与启用中的规则做匹配。供 agent 工具（add_intent、
@@ -20,6 +127,8 @@ func AssetInterceptKindLabel(kind string) string {
 		return "IP(全等)"
 	case "exact_url":
 		return "URL(全等)"
+	case "domain_suffix":
+		return "域名(后缀)"
 	case "fuzzy_domain":
 		return "域名(模糊)"
 	case "fuzzy_ip":
@@ -49,14 +158,22 @@ func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) 
 	}
 	switch r.Kind {
 	case "exact_domain":
+		want := CanonicalInterceptDomain(p)
+		if want == "" {
+			return "", false
+		}
 		for _, d := range domains {
-			if strings.EqualFold(strings.TrimSpace(d), p) {
+			if CanonicalInterceptDomain(d) == want {
 				return d, true
 			}
 		}
 	case "exact_ip":
+		want, ok := CanonicalInterceptIP(p)
+		if !ok {
+			return "", false
+		}
 		for _, ip := range ips {
-			if strings.TrimSpace(ip) == p {
+			if got, ok := CanonicalInterceptIP(ip); ok && got == want {
 				return ip, true
 			}
 		}
@@ -66,16 +183,40 @@ func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) 
 				return u, true
 			}
 		}
-	case "fuzzy_domain":
-		lp := strings.ToLower(p)
+	case "domain_suffix":
+		want := DomainSuffixPattern(p)
+		if want == "" {
+			return "", false
+		}
 		for _, d := range domains {
-			if d != "" && strings.Contains(strings.ToLower(d), lp) {
+			if cd := CanonicalInterceptDomain(d); cd == want || strings.HasSuffix(cd, "."+want) {
+				return d, true
+			}
+		}
+	case "fuzzy_domain":
+		lp := CanonicalInterceptDomain(p)
+		if lp == "" {
+			return "", false
+		}
+		for _, d := range domains {
+			if cd := CanonicalInterceptDomain(d); cd != "" && strings.Contains(cd, lp) {
 				return d, true
 			}
 		}
 	case "fuzzy_ip":
+		lp := strings.ToLower(p)
+		if c, ok := CanonicalInterceptIP(p); ok {
+			lp = c
+		}
 		for _, ip := range ips {
-			if ip != "" && strings.Contains(ip, p) {
+			raw := strings.ToLower(strings.TrimSpace(ip))
+			if raw == "" {
+				continue
+			}
+			if strings.Contains(raw, lp) {
+				return ip, true
+			}
+			if c, ok := CanonicalInterceptIP(raw); ok && strings.Contains(c, lp) {
 				return ip, true
 			}
 		}
@@ -92,7 +233,7 @@ func matchOne(r AssetInterceptRule, domains, ips, urls []string) (string, bool) 
 			return "", false
 		}
 		for _, ip := range ips {
-			if pip := net.ParseIP(strings.TrimSpace(ip)); pip != nil && ipnet.Contains(pip) {
+			if c, ok := CanonicalInterceptIP(ip); ok && ipnet.Contains(net.ParseIP(c)) {
 				return ip, true
 			}
 		}
@@ -132,7 +273,7 @@ func (a *Asset) interceptCandidates() (domains, ips, urls []string) {
 	if a.URL != "" {
 		if u, err := url.Parse(a.URL); err == nil {
 			if h := u.Hostname(); h != "" {
-				if net.ParseIP(h) != nil {
+				if _, ok := CanonicalInterceptIP(h); ok {
 					add(&ips, h)
 				} else {
 					add(&domains, h)

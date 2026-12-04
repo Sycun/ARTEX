@@ -3,7 +3,9 @@ package traffic
 import (
 	"context"
 	"log/slog"
+	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/egress"
@@ -45,9 +47,24 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	if f.Request.Method == http.MethodConnect || f.Request.URL == nil {
 		return
 	}
+	if otherUpstream(f) {
+		f.UseSeparateClient = true
+	}
 	if _, marked := s.paced.Load(id); marked {
 		pace(f)
 	}
+}
+
+func otherUpstream(f *mproxy.Flow) bool {
+	cc := f.ConnContext
+	if cc.ServerConn == nil || cc.ClientConn.Tls || !strings.EqualFold(f.Request.URL.Scheme, "http") {
+		return false
+	}
+	port := f.Request.URL.Port()
+	if port == "" {
+		port = "80"
+	}
+	return !strings.EqualFold(net.JoinHostPort(f.Request.URL.Hostname(), port), cc.ServerConn.Address)
 }
 
 // ClientDisconnected forgets a closed connection's mark, and asks for a sweep

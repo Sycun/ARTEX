@@ -1,7 +1,7 @@
 "use client";
 import * as React from "react";
 
-import { RotateCcwIcon, ZoomInIcon, ZoomOutIcon } from "lucide-react";
+import { ImageOff, RotateCcwIcon, ZoomInIcon, ZoomOutIcon } from "lucide-react";
 import ReactMarkdown, { type Components, defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 
@@ -10,6 +10,38 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { apiFetch } from "@/lib/api";
 import { auth } from "@/lib/auth";
+import { httpHref } from "@/lib/http-href";
+
+const SAME_ORIGIN_IMAGE_PATH = /^\/(?:api|uploads)\//;
+
+export function sameOriginImageSrc(src: string | undefined, origin: string | undefined): string | undefined {
+  if (!src || src.includes("\\")) {
+    return undefined;
+  }
+  if (src.startsWith("workspace://")) {
+    return `/api/workspace/preview?path=${encodeURIComponent(src.slice("workspace://".length))}`;
+  }
+  if (src.startsWith("findings/screenshots/")) {
+    return `/api/workspace/preview?path=${encodeURIComponent(src)}`;
+  }
+  const base = origin ?? "http://origin.invalid";
+  let url: URL;
+  try {
+    url = new URL(src, base);
+  } catch {
+    return undefined;
+  }
+  if (
+    url.origin !== new URL(base).origin ||
+    url.username !== "" ||
+    url.password !== "" ||
+    !SAME_ORIGIN_IMAGE_PATH.test(url.pathname) ||
+    /%(?:2f|5c)/i.test(url.pathname)
+  ) {
+    return undefined;
+  }
+  return url.pathname + url.search + url.hash;
+}
 
 function AuthenticatedImage({ src, alt, ...props }: React.ImgHTMLAttributes<HTMLImageElement>) {
   const { ui, liveUI } = useUITranslation();
@@ -193,24 +225,35 @@ const components = (ui: UITranslate): Components => ({
     <a className="text-primary underline underline-offset-2" target="_blank" rel="noreferrer" {...p} />
   ),
   img: ({ node, src, alt, ...p }) => {
-    const resolvedSrc =
-      typeof src === "string" && src.startsWith("workspace://")
-        ? `/api/workspace/preview?path=${encodeURIComponent(src.slice("workspace://".length))}`
-        : typeof src === "string" && src.startsWith("findings/screenshots/")
-          ? `/api/workspace/preview?path=${encodeURIComponent(src)}`
-          : src;
-    return (
-      <AuthenticatedImage
-        {...p}
-        className="my-2 max-h-[520px] max-w-full rounded-md border object-contain"
-        src={resolvedSrc}
-        alt={alt || ui("screen.9ed32db8d64833")}
-        // Report screenshots are evidence and must be fetched while the report is
-        // rendered; Edge may replace lazy images with placeholders indefinitely
-        // when the markdown section is outside the initial viewport.
-        loading="eager"
-        decoding="async"
-      />
+    const raw = typeof src === "string" ? src : undefined;
+    const safe = sameOriginImageSrc(raw, typeof window === "undefined" ? undefined : window.location.origin);
+    if (safe) {
+      return (
+        <AuthenticatedImage
+          {...p}
+          className="my-2 max-h-[520px] max-w-full rounded-md border object-contain"
+          src={safe}
+          alt={alt || ui("screen.9ed32db8d64833")}
+          loading="eager"
+          decoding="async"
+        />
+      );
+    }
+    const href = httpHref(raw);
+    const label = (
+      <>
+        <ImageOff className="mr-1 inline size-3.5 align-text-bottom" aria-hidden="true" />
+        {alt}
+        {alt && raw ? " " : null}
+        {raw ? <span className="break-all font-mono text-xs">{raw}</span> : null}
+      </>
+    );
+    return href ? (
+      <a className="text-primary underline underline-offset-2" href={href} target="_blank" rel="noreferrer">
+        {label}
+      </a>
+    ) : (
+      <span className="text-muted-foreground">{label}</span>
     );
   },
   hr: () => <hr className="my-2 border-border" />,

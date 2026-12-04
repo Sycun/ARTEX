@@ -10,6 +10,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/traffic"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -145,6 +146,48 @@ func (s *Server) agentFindingTrafficAccess(ctx context.Context, id int64, write 
 		}
 	}
 	return nil
+}
+
+func findingCallerTaskIDs(ctx context.Context) []int64 {
+	if ri := agent.RunInfoFrom(ctx); ri.TaskID > 0 {
+		return []int64{ri.TaskID}
+	}
+	return agent.SourceTasksFrom(ctx)
+}
+
+func (s *Server) findingReportWritableByCaller(ctx context.Context, f *db.DBFinding) error {
+	if f == nil {
+		return errors.New("finding not found")
+	}
+	if agent.IsFindingCaseReview(ctx) {
+		return nil // already scoped by checkCaseReviewScope
+	}
+	if convID := intercept.ConvIDFromContext(ctx); convID > 0 && f.ReportConversationID != nil && *f.ReportConversationID == convID {
+		return nil // dedicated finding-detail report conversation created by server
+	}
+	ids := findingCallerTaskIDs(ctx)
+	if len(ids) == 0 {
+		return errors.New("update_finding_report 需要任务上下文；普通手动对话不能改写其它任务的漏洞报告")
+	}
+	inherited := false
+	for _, id := range ids {
+		task := s.m.ResolveTask(strconv.FormatInt(id, 10))
+		if task == nil {
+			continue
+		}
+		_, in, allowed := findingProvenanceInTask(task, f.TaskID)
+		if !allowed {
+			continue
+		}
+		if !in {
+			return nil
+		}
+		inherited = true
+	}
+	if inherited {
+		return errors.New("继承自历史任务的漏洞为只读；请在原任务中更新报告")
+	}
+	return fmt.Errorf("当前任务无权更新漏洞 #%d 的报告（属于其它任务）", f.ID)
 }
 
 func (s *Server) toolBindFindingTraffic() actool.CoreTool {

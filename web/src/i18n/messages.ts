@@ -382,6 +382,13 @@ const statuses: Record<string, readonly (readonly [string, string, string])[]> =
     ["lead", "重要线索", "Lead"],
     ["sensitive_data", "敏感数据", "Sensitive data"],
   ],
+  planning: [
+    ["active", "规划正常", "Planning active"],
+    ["waiting", "等待前置", "Waiting on prerequisites"],
+    ["stalled", "规划停滞", "Planning stalled"],
+    ["retrying", "规划重试", "Planning retrying"],
+    ["needs_attention", "需人工介入", "Needs attention"],
+  ],
 };
 
 export const resources = {

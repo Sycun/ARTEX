@@ -1,8 +1,10 @@
 package intercept
 
 import (
+	"bytes"
 	"encoding/json"
 	"path"
+	"strconv"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -49,6 +51,59 @@ func argvCompoundMatches(tokens []string, toolName string, input []byte) bool {
 		return false
 	}
 	return bashCommandMatchesArgv(tokens, in.Command, 0)
+}
+
+func bashDecodedInput(toolName string, input []byte) (string, bool) {
+	if toolName != "Bash" {
+		return "", false
+	}
+	var in map[string]json.RawMessage
+	if json.Unmarshal(input, &in) != nil {
+		return "", false
+	}
+	var command string
+	if json.Unmarshal(in["command"], &command) != nil || strings.TrimSpace(command) == "" {
+		return "", false
+	}
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(command), "")
+	if err != nil {
+		return "", false
+	}
+	printer := syntax.NewPrinter()
+	var cmds []string
+	syntax.Walk(f, func(n syntax.Node) bool {
+		call, ok := n.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			return true
+		}
+		words := make([]string, len(call.Args))
+		for i, w := range call.Args {
+			if cw := callWordOf(w); cw.Literal {
+				words[i] = cw.Value
+				continue
+			}
+			var sb strings.Builder
+			_ = printer.Print(&sb, w)
+			words[i] = sb.String()
+		}
+		cmds = append(cmds, strings.Join(words, " "))
+		return true
+	})
+	if len(cmds) == 0 {
+		return "", false
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(strings.Join(cmds, "; ")) != nil {
+		return "", false
+	}
+	in["command"] = bytes.Clone(bytes.TrimSpace(buf.Bytes()))
+	buf.Reset()
+	if enc.Encode(in) != nil {
+		return "", false
+	}
+	return string(bytes.TrimSpace(buf.Bytes())), true
 }
 
 func bashCommandMatchesArgv(rule []string, command string, depth int) bool {
@@ -191,7 +246,7 @@ func callWordOf(w *syntax.Word) callWord {
 			sb.WriteString(s)
 		case *syntax.SglQuoted:
 			if p.Dollar {
-				literal = false
+				sb.WriteString(unescapeANSIC(p.Value))
 				continue
 			}
 			sb.WriteString(p.Value)
@@ -272,6 +327,75 @@ func unescapeDblQuotedLit(s string) string {
 			}
 		}
 		sb.WriteByte(s[i])
+	}
+	return sb.String()
+}
+
+func unescapeANSIC(s string) string {
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' || i+1 >= len(s) {
+			sb.WriteByte(s[i])
+			continue
+		}
+		i++
+		switch e := s[i]; e {
+		case 'a':
+			sb.WriteByte('\a')
+		case 'b':
+			sb.WriteByte('\b')
+		case 'e', 'E':
+			sb.WriteByte(0x1b)
+		case 'f':
+			sb.WriteByte('\f')
+		case 'n':
+			sb.WriteByte('\n')
+		case 'r':
+			sb.WriteByte('\r')
+		case 't':
+			sb.WriteByte('\t')
+		case 'v':
+			sb.WriteByte('\v')
+		case '\\', '\'', '"', '?':
+			sb.WriteByte(e)
+		case 'c':
+			if i+1 < len(s) {
+				i++
+				sb.WriteByte(s[i] & 0x1f)
+			} else {
+				sb.WriteString(`\c`)
+			}
+		case '0', '1', '2', '3', '4', '5', '6', '7':
+			j := i
+			for j < len(s) && j < i+3 && s[j] >= '0' && s[j] <= '7' {
+				j++
+			}
+			v, _ := strconv.ParseUint(s[i:j], 8, 16)
+			sb.WriteByte(byte(v))
+			i = j - 1
+		case 'x', 'u', 'U':
+			digits := map[byte]int{'x': 2, 'u': 4, 'U': 8}[e]
+			j := i + 1
+			for j < len(s) && j <= i+digits && strings.IndexByte("0123456789abcdefABCDEF", s[j]) >= 0 {
+				j++
+			}
+			if j == i+1 {
+				sb.WriteByte('\\')
+				sb.WriteByte(e)
+				continue
+			}
+			v, _ := strconv.ParseUint(s[i+1:j], 16, 32)
+			if e == 'x' {
+				sb.WriteByte(byte(v))
+			} else {
+				sb.WriteRune(rune(v))
+			}
+			i = j - 1
+		default:
+			sb.WriteByte('\\')
+			sb.WriteByte(e)
+		}
 	}
 	return sb.String()
 }

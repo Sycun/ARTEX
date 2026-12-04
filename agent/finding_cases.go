@@ -16,6 +16,10 @@ func isFindingCaseReview(ctx context.Context) bool {
 	return v
 }
 
+func IsFindingCaseReview(ctx context.Context) bool {
+	return isFindingCaseReview(ctx)
+}
+
 func historicalFindingCaseTools(tools []actool.CoreTool) []actool.CoreTool {
 	allowed := map[string]bool{}
 	for _, name := range []string{"search_finding_duplicates", "get_finding_record", "merge_finding_records", "get_finding_case", "update_finding_case_report", "complete_finding_case_review", "get_finding_traffic", "traffic_search", "traffic_get", "traffic_blob", "get_task_node_detail", "list_task_findings", "get_task_graph", "list_task_worker_traces", "get_task_worker_trace", "Read"} {

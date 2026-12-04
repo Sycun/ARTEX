@@ -97,10 +97,11 @@ type ToolSet struct {
 	// ownerNode is the exploration node that writes attach to: assets this run
 	// touches get anchored to it as lineage/provenance (NOT visibility — the asset
 	// graph is global and shared). Worker = its claimed intent; planner = begin root.
-	ownerNode int64
-	GoalMet   bool
-	Reason    string
-	writes    WriteCounts
+	ownerNode       int64
+	planningOutcome planningOutcome
+	GoalMet         bool
+	Reason          string
+	writes          WriteCounts
 	// killWork, if set, terminates a running work by intent id (engine callback,
 	// wired by the planner). nil = the kill_work tool reports unavailable.
 	killWork func(intentID int64) error
@@ -390,8 +391,8 @@ func (t *ToolSet) graphOverview() actool.CoreTool {
 	return t.readExpTool("graph_overview",
 		"(探索链路图)探索态势蒸馏摘要：资产计数、无接口的站点、frontier、发现、hints(人类/主 agent 的战略提示，生成意图时须纳入)。规划时先调它。",
 		obj(map[string]any{}),
-		func(context.Context, json.RawMessage) (actool.Result, error) {
-			return jsonResult(t.graphOverviewData())
+		func(ctx context.Context, _ json.RawMessage) (actool.Result, error) {
+			return jsonResult(t.graphOverviewDataFor(ctx, true))
 		})
 }
 
@@ -400,9 +401,13 @@ func (t *ToolSet) graphOverview() actool.CoreTool {
 // the model needn't spend a turn calling the tool — every plan round starts with
 // an empty context and always needs this first).
 func (t *ToolSet) graphOverviewData() map[string]any {
+	return t.graphOverviewDataFor(context.Background(), true)
+}
+
+func (t *ToolSet) graphOverviewDataFor(ctx context.Context, planning bool) map[string]any {
 	out := map[string]any{}
 	// goals summary folded in so the planner needn't call list_goals each round.
-	goals, _ := t.ts.ListByKind(db.KindGoal, 100)
+	goals, _ := t.ts.PlanningGoalsContext(ctx, 100)
 	gsum := make([]map[string]any, 0, len(goals))
 	for _, g := range goals {
 		var p map[string]any
@@ -415,6 +420,12 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 		gsum = append(gsum, map[string]any{"id": g.ID, "state": g.State, "text": text})
 	}
 	out["goals"] = gsum
+	if ready, err := t.ts.CountReadyIntents(); err == nil {
+		out["frontier_ready"] = ready
+	}
+	if planning {
+		t.planningFocusOverview(ctx, out)
+	}
 	// hints: 人类/主 agent 通过 add_hint 挂上图的战略提示；folded in so the
 	// planner reads them every round when generating intents (否则只写不读).
 	hints, _ := t.ts.ListByKind(db.KindHint, 50)
@@ -478,6 +489,17 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 		}
 	}
 	out["running_intents"] = compactIntents(running, parentsOf, yieldsOf)
+	// Paused work used to disappear from open/running/recent_done altogether,
+	// making the planner unable to cite the human hold and prone to redispatch.
+	// Filter in SQL, so an old paused intent is not hidden by newer terminal work.
+	paused, pausedTotal, pausedErr := t.ts.NodesPage(db.NodeFilter{Kinds: []string{db.KindIntent}, States: []string{"paused"}}, 1, 100)
+	if pausedErr != nil {
+		out["paused_intents_error"] = "Paused work could not be read; do not infer that the queue is empty."
+	} else {
+		out["paused_intents"] = compactIntents(paused, parentsOf, yieldsOf)
+		out["paused_intents_total"] = pausedTotal
+		out["paused_work_instruction"] = "Human-paused work must not be duplicated or silently resumed. If remaining work depends on it, report_planning_wait using its ID. A pause is not completion."
+	}
 	// done_intents_total：已结束意图（done/blocked/exhausted）总数，与 recent_done_intents
 	// 平行命名——后者只是它的最新窗口截断视图。两键并排即自描述："看到的是 N/总数"，
 	// 让 planner 去重时别把"没显示"当成"没派过"，无需在提示词里另行解释。
@@ -1094,6 +1116,7 @@ func (t *ToolSet) nodeDetail() actool.CoreTool {
 
 // intentItem 是 add_intent 批量/单条的一条探索方向。
 type intentItem struct {
+	NotBefore    string            `json:"not_before"`
 	Summary      string            `json:"summary"`
 	AssetIDs     []json.RawMessage `json:"asset_ids"`
 	ParentIDs    []json.RawMessage `json:"parent_ids"`
@@ -1173,6 +1196,9 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 		}
 	}
 	payload := map[string]any{"summary": it.Summary}
+	if it.NotBefore != "" {
+		payload["not_before"] = it.NotBefore
+	}
 	if len(anchors) > 0 {
 		payload["asset_ids"] = anchors
 	}
@@ -1203,6 +1229,7 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 			"intents":    map[string]any{"type": "array", "description": "【优先用这个】要新增的探索方向数组，按顺序处理。每个元素字段同下方顶层字段（summary/asset_ids/parent_ids/priority）。返回 ids 与本数组等长、同序。", "items": map[string]any{"type": "object"}},
 			"summary":    str("[单条] 一句话描述这个探索方向：做什么+为什么。已写清方向即可，不依赖资产 id。"),
 			"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "本方向要测试/攻击的【目标资产 id】（**尽量传**，0/1/多个；是 list_assets 返回的资产 id，不是探索节点 id）：这条探索方向针对哪些资产（站点/接口/参数/主机等）。只要方向围绕某些具体资产就务必传上——它是「这条探索打哪些目标」的结构化标记，用于覆盖去重、把意图连入资产链路。仅当纯全局侦察、确实没有具体目标资产时才留空。"},
+			"not_before": str("可选 RFC3339 时间戳（带时区）：在到期之前不领取执行该意图。"),
 			"parent_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "上游锚点 id（可选，0/1/多个）：本方向由哪些【已确认的事实(fact)/发现(finding)】综合得出。**只能填已存在的 fact/finding 节点 id,不能填意图/目标/提示**——意图必须锚在已确认知识上,发现驱动而非凭空规划。多个事实共同产生一个新意图就传多个;顶层全新侦察方向请留空（会自动挂到任务起点 origin fact）。"},
 			"priority":   intp("优先级 0-10，默认5"),
 		}),
@@ -1254,11 +1281,49 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 }
 
 func (t *ToolSet) listGoals() actool.CoreTool {
-	return t.readExpTool("list_goals", "列出本任务的目标节点及其状态（open/met），用于判断是否达成。",
-		obj(map[string]any{}),
-		func(context.Context, json.RawMessage) (actool.Result, error) {
-			g, _ := t.ts.ListByKind(db.KindGoal, 100)
-			return jsonResult(g)
+	return t.readExpTool("list_goals", "列出本任务的目标节点及其状态（open/met）。无参时优先返回最多 100 条（未达成目标在前）；如需翻页查看全部目标，可传 state=open|met、page、limit。",
+		listGoalsSchema(),
+		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+			var a struct {
+				State       string
+				Page, Limit int
+			}
+			if err := json.Unmarshal(in, &a); err != nil {
+				return actool.Errorf("invalid goal query"), nil
+			}
+			if a.State == "" && a.Page == 0 && a.Limit == 0 {
+				g, err := t.ts.PlanningGoals(100)
+				if err != nil {
+					return actool.Result{}, err
+				}
+				return jsonResult(g)
+			}
+			if a.State != "" && a.State != "open" && a.State != "met" {
+				return actool.Errorf("state must be open or met"), nil
+			}
+			if a.Page < 1 {
+				a.Page = 1
+			}
+			if a.Limit <= 0 {
+				a.Limit = 100
+			}
+			if a.Limit > 200 {
+				a.Limit = 200
+			}
+			filter := db.NodeFilter{Kinds: []string{db.KindGoal}}
+			if a.State != "" {
+				filter.States = []string{a.State}
+			}
+			goals, total, err := t.ts.NodesPage(filter, a.Page, a.Limit)
+			if err != nil {
+				return actool.Result{}, err
+			}
+			more := a.Page*a.Limit < total
+			out := map[string]any{"goals": goals, "total": total, "has_more": more}
+			if more {
+				out["next_page"] = a.Page + 1
+			}
+			return jsonResult(out)
 		})
 }
 
@@ -1499,15 +1564,19 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 // must NOT be stuffed into the asset graph via upsert_asset.
 // factItem 是 record_fact 批量/单条的一条事实。
 type factItem struct {
-	Intelligence   []db.IntelligenceInput `json:"intelligence"`
-	Summary        string                 `json:"summary"`
-	Detail         string                 `json:"detail"`
-	Evidence       string                 `json:"evidence"`   // 一行关键证据（命令+关键输出行），支撑结论、便于事后核对
-	Confidence     string                 `json:"confidence"` // observed（直接看到）| inferred（据现象推断）
-	Source         string                 `json:"source,omitempty"`
-	IntentID       json.RawMessage        `json:"intent_id"`
-	AssetIDs       []json.RawMessage      `json:"asset_ids"`
-	TestedAssetIDs []json.RawMessage      `json:"tested_asset_ids,omitempty"`
+	Intelligence     []db.IntelligenceInput `json:"intelligence"`
+	Outcome          string                 `json:"outcome"`
+	Checkpoint       string                 `json:"checkpoint"`
+	RevisitCondition string                 `json:"revisit_condition"`
+	TestDimension    string                 `json:"test_dimension"`
+	Summary          string                 `json:"summary"`
+	Detail           string                 `json:"detail"`
+	Evidence         string                 `json:"evidence"`   // 一行关键证据（命令+关键输出行），支撑结论、便于事后核对
+	Confidence       string                 `json:"confidence"` // observed（直接看到）| inferred（据现象推断）
+	Source           string                 `json:"source,omitempty"`
+	IntentID         json.RawMessage        `json:"intent_id"`
+	AssetIDs         []json.RawMessage      `json:"asset_ids"`
+	TestedAssetIDs   []json.RawMessage      `json:"tested_asset_ids,omitempty"`
 }
 
 var factSources = []string{factSourceTargetResponse, factSourceToolOutput, factSourceThirdPartyIntel, factSourceOperatorInput, factSourceInference}
@@ -1558,6 +1627,14 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 		source = factSourceTargetResponse
 	}
 	payload := map[string]any{"summary": it.Summary, "source": source, "provenance": prov}
+	if it.Outcome != "" && it.Outcome != "verified" && it.Outcome != "negative" && it.Outcome != "blocked" && it.Outcome != "incomplete" {
+		return 0, fmt.Errorf("invalid fact outcome")
+	}
+	for key, value := range map[string]string{"outcome": it.Outcome, "checkpoint": it.Checkpoint, "revisit_condition": it.RevisitCondition, "test_dimension": it.TestDimension} {
+		if strings.TrimSpace(value) != "" {
+			payload[key] = value
+		}
+	}
 	if it.Detail != "" {
 		payload["detail"] = it.Detail
 	}
@@ -2295,6 +2372,7 @@ func (t *ToolSet) PlannerTools() []actool.CoreTool {
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.addIntent(),
+		t.reportPlanningWait(), t.listPlanningContinuations(),
 		t.upsertHypothesis(), t.recordCapability(), t.taskBriefTool(), t.leaseStatus(), t.waitForLease(),
 		t.proveGoal(), t.goalMet(),
 		t.killWorkTool(), t.steerWorkTool(),

@@ -50,6 +50,9 @@ func (e *Engine) inflightCounter(taskID string) *int64 {
 func (e *Engine) beginTaskOperation(taskID string) bool {
 	e.deleteMu.RLock()
 	defer e.deleteMu.RUnlock()
+	if _, recovering := e.recovering.Load(taskID); recovering {
+		return false
+	}
 	if e.IsDeleting(taskID) {
 		return false
 	}
@@ -175,14 +178,21 @@ func (e *Engine) startDeadlineCoordinator(ctx context.Context, t *Task) {
 	})
 }
 
-// deadlineCoordinator watches both the absolute deadline and the one-shot active
-// runtime checkpoint. Only the absolute deadline keeps counting through pauses.
+// deadlineCoordinator watches both the running-time deadline and the one-shot active
+// runtime checkpoint. Neither settles while the task is user-paused; resuming credits
+// the paused interval back onto deadline_at (#1), so the deadline is re-read on resume.
 func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 	for {
 		if ctx.Err() != nil || isTerminalStatus(e.m.TaskStatus(t.ID)) {
 			return
 		}
 		state := t.lifecycleSnapshot()
+		if state.Paused {
+			if sleepCtx(ctx, deadlinePollInterval) {
+				return
+			}
+			continue
+		}
 		if state.NoResultCheckedAt > 0 && state.StopReason == db.StopReasonNoResult {
 			// Recover a committed failed checkpoint interrupted during settling.
 			e.settleTask(ctx, t, db.StopReasonNoResult)
@@ -192,6 +202,10 @@ func (e *Engine) deadlineCoordinator(ctx context.Context, t *Task) {
 		if dl := e.taskDeadline(t); dl > 0 {
 			remaining := time.Until(time.Unix(dl, 0))
 			if remaining <= 0 {
+				if live := t.lifecycleSnapshot().DeadlineAt; live > dl {
+					e.deadline.Store(t.ID, live)
+					continue
+				}
 				e.settleTask(ctx, t, "")
 				return
 			}
@@ -267,7 +281,16 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, reason string) {
 	if !e.markSettling(t.ID) {
 		return
 	}
+	budget := reason == db.EndReasonBudget
 	log.Printf("[deadline] task %s 进入收尾时序,原因=%s", t.ID, reason)
+
+	hardBudget := budget && e.budgetHardExhausted(t.ID)
+	if hardBudget {
+		// Lifetime spend already exceeded budget + wrap-up reserve: cancel any
+		// in-flight planner/worker calls immediately instead of letting them burn
+		// through the full drain grace window.
+		e.cancelExec(t.ID, agent.AbortSettleDrainTimeout)
+	}
 
 	// ④ 等在跑 worker/planner drain(在跑 run 因夹逼的 MaxDuration 自行进收尾);
 	// 超过 grace 仍未清空 → 硬 cancel 该任务 exec ctx(settling-aware 分支正确归类)。
@@ -289,7 +312,13 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, reason string) {
 	}
 
 	// ⑤ 终局一轮 planner(任务超时词,最后目标判定,不产新意图)。
-	met := e.runFinalPlannerRound(ctx, t, reason)
+	var met bool
+	if hardBudget || (budget && e.budgetHardExhausted(t.ID)) {
+		hardBudget = true
+		log.Printf("[budget] task %s lifetime spend exceeded hard ceiling, skipping final planner round", t.ID)
+	} else {
+		met = e.runFinalPlannerRound(ctx, t, reason)
+	}
 	if !e.beginTaskOperation(t.ID) {
 		return
 	}
@@ -301,7 +330,26 @@ func (e *Engine) settleTask(ctx context.Context, t *Task, reason string) {
 	if met {
 		status = "done"
 	}
-	won, err := e.m.SetTaskStatusGuardedReason(t.ID, status, reason)
+	if budget && t.Store != nil {
+		summary := "Task run budget exhausted: forced wrap-up done, task stopped (final state " + status + ")"
+		if hardBudget {
+			summary = "Task run budget exhausted beyond wrap-up reserve: skipped final planner round, task stopped (final state " + status + ")"
+		}
+		e.emitActivity(t, db.Activity{Worker: "system", Kind: "text", Summary: summary})
+	}
+	if e.m == nil {
+		return
+	}
+	stopReason := reason
+	if budget {
+		stopReason = ""
+	}
+	won, err := e.m.SetTaskStatusGuardedReason(t.ID, status, stopReason)
+	if err == nil && won && budget && e.m.pg != nil {
+		if taskID, convErr := strconv.ParseInt(t.ID, 10, 64); convErr == nil {
+			_, _ = e.m.pg.Exec(`UPDATE tasks SET end_reason=$2 WHERE id=$1`, taskID, db.EndReasonBudget)
+		}
+	}
 	switch {
 	case err != nil:
 		log.Printf("[deadline] task %s 落终态失败: %v", t.ID, err)
@@ -334,6 +382,9 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, reason strin
 	}
 	// 独立 ctx(不挂 execCancel,避免 pause/硬 cancel 打断这最后一轮),带 Final 注入任务超时词。
 	fctx := e.clockCtx(ctx, t, true)
+	if reason == db.EndReasonBudget {
+		fctx = e.budgetRoundCtx(fctx, t, true)
+	}
 	if !e.beginTaskOperation(t.ID) {
 		return false
 	}
@@ -358,4 +409,12 @@ func (e *Engine) runFinalPlannerRound(ctx context.Context, t *Task, reason strin
 		log.Printf("[deadline] task %s 终局判定目标达成: %q", t.ID, decision)
 	}
 	return met
+}
+
+// refreshTaskDeadline re-seeds the cached deadline from the live handle after an
+// admission moved deadline_at (the paused interval credited back on resume).
+func (e *Engine) refreshTaskDeadline(t *Task) {
+	if dl := t.lifecycleSnapshot().DeadlineAt; dl > 0 {
+		e.deadline.Store(t.ID, dl)
+	}
 }

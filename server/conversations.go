@@ -572,9 +572,10 @@ func (s *Server) runConversationWithActor(c *db.Conversation, msg, busyKey strin
 // fire-and-forget chat path; the P3 trigger queue calls it directly so it can wait
 // for completion before starting the next queued fire for the same agent.
 // outputLang is the language the agent writes in for this turn ("zh" or "en").
-func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey, outputLang string) {
+func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey, outputLang string, sourceTaskIDs []int64) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
 	ctx = agent.WithOutputLang(ctx, outputLang)
+	ctx = agent.WithSourceTasks(ctx, sourceTaskIDs)
 	s.runConversationTurn(ctx, cancel, c, msg, busyKey)
 }
 
@@ -763,7 +764,11 @@ func (s *Server) startTriggeredRun(agentKey, title, message string, taskID int64
 	cfg := s.readTriggerBehavior(agentKey) // DB read BEFORE the lock (never under queueMu)
 	s.queueMu.Lock()
 	s.triggerCfg[agentKey] = cfg
-	s.triggerQ[agentKey] = append(s.triggerQ[agentKey], triggeredRun{conversationID: conversationID, agentKey: agentKey, title: title, message: message, taskID: taskID, taskDesc: taskDesc, taskGoal: taskGoal, mergeable: mergeable})
+	var sourceTaskIDs []int64
+	if taskID > 0 {
+		sourceTaskIDs = []int64{taskID}
+	}
+	s.triggerQ[agentKey] = append(s.triggerQ[agentKey], triggeredRun{conversationID: conversationID, agentKey: agentKey, title: title, message: message, taskID: taskID, taskDesc: taskDesc, taskGoal: taskGoal, mergeable: mergeable, sourceTaskIDs: sourceTaskIDs})
 	s.pumpLocked(agentKey)
 	s.queueMu.Unlock()
 }
@@ -904,11 +909,12 @@ func mergeTriggeredRuns(items []triggeredRun) triggeredRun {
 		fmt.Fprintf(&b, "\n── 触发 %d ──\n%s\n", i+1, it.message)
 	}
 	return triggeredRun{
-		agentKey:  first.agentKey,
-		title:     fmt.Sprintf("合并触发 · task#%d · %d 条", first.taskID, len(items)),
-		message:   b.String(),
-		taskID:    first.taskID,
-		mergeable: true,
+		agentKey:      first.agentKey,
+		title:         fmt.Sprintf("合并触发 · task#%d · %d 条", first.taskID, len(items)),
+		message:       b.String(),
+		taskID:        first.taskID,
+		mergeable:     true,
+		sourceTaskIDs: first.sourceTaskIDs,
 		// taskDesc/taskGoal left empty: header already embedded above.
 	}
 }
@@ -945,12 +951,19 @@ func mergeAllRuns(items []triggeredRun) triggeredRun {
 			fmt.Fprintf(&b, "\n── 触发 %d（task#%d）──\n%s\n", seq, tid, it.message)
 		}
 	}
+	var mergedSourceIDs []int64
+	for _, tid := range order {
+		if tid > 0 {
+			mergedSourceIDs = append(mergedSourceIDs, tid)
+		}
+	}
 	return triggeredRun{
-		agentKey:  first.agentKey,
-		title:     fmt.Sprintf("合并触发 · 全部 · %d 条", len(items)),
-		message:   b.String(),
-		taskID:    first.taskID,
-		mergeable: true,
+		agentKey:      first.agentKey,
+		title:         fmt.Sprintf("合并触发 · 全部 · %d 条", len(items)),
+		message:       b.String(),
+		taskID:        first.taskID,
+		mergeable:     true,
+		sourceTaskIDs: mergedSourceIDs,
 		// taskDesc/taskGoal left empty: per-task headers already embedded above.
 	}
 }
@@ -991,7 +1004,7 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 	s.chatMu.Lock()
 	s.chatBusy[busyKey] = true
 	s.chatMu.Unlock()
-	s.runConversationSync(c, msg, busyKey, s.triggerOutputLanguage(item.taskID))
+	s.runConversationSync(c, msg, busyKey, s.triggerOutputLanguage(item.taskID), item.sourceTaskIDs)
 }
 
 // triggerOutputLanguage is the output language of a trigger fire: that of its source

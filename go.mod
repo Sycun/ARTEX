@@ -63,4 +63,4 @@ require (
 
 // Autumn-27/norma has no v0.4.12. BaaRai/Norma v0.4.12 is the fork that carries
 // the process-tree memory watchdog, resume pairing and thinking fixes.
-replace github.com/Autumn-27/norma => github.com/BaaRai/Norma v0.4.12
+replace github.com/Autumn-27/norma => github.com/BaaRai/Norma v0.4.13

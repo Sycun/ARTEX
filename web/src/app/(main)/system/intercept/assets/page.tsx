@@ -31,6 +31,12 @@ const KIND_OPTIONS = (
     placeholder: "example.gov.cn",
   },
   {
+    value: "domain_suffix",
+    label: ui("taskUI.assetRule.domain_suffix"),
+    group: ui("screen.c32cb2a23a5830"),
+    placeholder: "example.gov.cn",
+  },
+  {
     value: "exact_ip",
     label: ui("screen.079fbab1d03325"),
     group: ui("screen.c32cb2a23a5830"),

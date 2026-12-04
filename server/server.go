@@ -206,13 +206,14 @@ type provEntry struct {
 type triggeredRun struct {
 	conversationID int64 // pre-created manual finding review; never coalesced
 
-	agentKey  string
-	title     string
-	message   string // 事件正文(触发语 + 工具/入参/返回等);不含任务描述/目标头
-	taskID    int64  // source task for finding/goal triggers; 0 for interval/none
-	taskDesc  string // 任务描述(任务级,同任务相同);合并时只渲染一次
-	taskGoal  string // 任务目标(任务级,同任务相同);合并时只渲染一次
-	mergeable bool   // true for finding/goal event triggers (merge by taskID)
+	agentKey      string
+	title         string
+	message       string  // 事件正文(触发语 + 工具/入参/返回等);不含任务描述/目标头
+	taskID        int64   // source task for finding/goal triggers; 0 for interval/none
+	taskDesc      string  // 任务描述(任务级,同任务相同);合并时只渲染一次
+	taskGoal      string  // 任务目标(任务级,同任务相同);合并时只渲染一次
+	mergeable     bool    // true for finding/goal event triggers (merge by taskID)
+	sourceTaskIDs []int64 // server-owned originating task ids for triggered runs
 }
 
 func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDir string, opts ...Option) *Server {
@@ -500,28 +501,35 @@ func (s *Server) restoreTaskRuntimes() {
 	// restore persisted paused state (so a task paused before restart stays paused).
 	for _, t := range m.LoadExisting() {
 		lifecycle := t.lifecycleSnapshot()
-		// clear stale 'running' intents from a prior crash/restart (no live worker
-		// owns them) so they re-claim instead of spinning forever in the UI.
-		if n, _ := t.Store.ResetRunningIntents(); n > 0 {
-			log.Printf("[engine] task %s 重置 %d 个残留 running 意图为 open", t.ID, n)
+		// No runtime exists yet. Ordinary startup keeps its synchronous reset;
+		// only failed/journaled recovery needs the asynchronous admission barrier.
+		if _, started := s.engine.started.Load(t.ID); !started {
+			needsRecovery := s.engine.hasIntentSettlements(t)
+			if !needsRecovery {
+				resetCtx, cancel := context.WithTimeout(s.ctx, 5*time.Second)
+				if n, err := t.Store.ResetRunningIntentsContext(resetCtx); err != nil {
+					needsRecovery = true
+				} else if n > 0 {
+					log.Printf("[engine] task %s 重置 %d 个残留 running 意图为 open", t.ID, n)
+				}
+				cancel()
+			}
+			if needsRecovery {
+				s.engine.recovering.Store(t.ID, true)
+			}
 		}
 		flushActivityOutbox(t)
 		if lifecycle.Paused {
 			s.engine.Pause(t.ID, agent.AbortPausedOnReload)
 		}
-		// 任务级超时:为每个未终态、带 timeout 的任务起 deadline 协调器,独立于 planner/worker
-		// loop——非活跃任务重启后也能在到点后被收尾(deadline 已过则立即走收尾时序)。
-		if !isTerminalStatus(lifecycle.Status) {
+		if _, recovering := s.engine.recovering.Load(t.ID); !recovering && !isTerminalStatus(lifecycle.Status) {
 			s.engine.startDeadlineCoordinator(s.ctx, t)
 		}
 	}
-	// Restore every task that had already been admitted before shutdown. Starting
-	// only the active UI task left other non-queued tasks counted as concurrency
-	// occupants without live loops, which could permanently block the persistent
-	// FIFO. Paused loops remain idle; queued tasks are admitted below as slots allow.
 	for _, t := range m.List() {
 		lifecycle := t.lifecycleSnapshot()
-		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+		_, recovering := s.engine.recovering.Load(t.ID)
+		if (!lifecycle.Queued && !isTerminalStatus(lifecycle.Status)) || recovering {
 			s.engine.Run(s.ctx, t)
 		}
 	}
@@ -1669,8 +1677,8 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if req.Action != "pause" && req.Action != "resume" {
-		writeErr(w, 400, "action must be pause|resume")
+	if req.Action != "pause" && req.Action != "resume" && req.Action != "resume_planning" {
+		writeErr(w, 400, "action must be pause|resume|resume_planning")
 		return
 	}
 	result, err := s.applyTaskControl(t, req.Action)
@@ -2529,6 +2537,13 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	dto.WorkerActualCount, dto.WorkerTargetCount = s.engine.WorkerCounts(t)
 	archiveBlockers, _ := s.m.PG().TaskArchiveBlockers()
 	applyTaskArchiveBlocker(&dto, archiveBlockers)
+	if t.Store != nil {
+		if progress, err := t.Store.PlanningProgress(r.Context()); err != nil {
+			log.Printf("[tasks] detail planning state query failed for %s: %v", t.ID, err)
+		} else {
+			dto.Planning = planningDTO(progress)
+		}
+	}
 	writeJSON(w, 200, dto)
 }
 
@@ -4299,7 +4314,7 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 	}
 	if taskScoped && len(taskHosts) == 0 {
 		writeJSON(w, 200, map[string]any{
-			"enabled": s.m.TrafficEnabled(), "proxy": s.m.ProxyAddr(), "count": 0,
+			"enabled": s.m.TrafficEnabled(), "proxy": s.publicTrafficProxy(tr), "count": 0,
 			"total": 0, "page": page, "size": size, "exchanges": []any{},
 		})
 		return
@@ -4350,13 +4365,23 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, map[string]any{
 		"enabled":   s.m.TrafficEnabled(), // reflect the capture toggle
-		"proxy":     s.m.ProxyAddr(),
+		"proxy":     s.publicTrafficProxy(tr),
 		"count":     count,   // total recorded (unfiltered)
 		"total":     matched, // rows matching the current filter (for pagination)
 		"page":      page,
 		"size":      size,
 		"exchanges": trafficDTOs(ex),
 	})
+}
+
+func (s *Server) publicTrafficProxy(tr *traffic.Traffic) string {
+	if s.m.TrafficEnabled() && tr != nil {
+		return tr.ProxyAddr()
+	}
+	if strings.TrimSpace(s.m.GlobalProxy()) != "" {
+		return "__masked__"
+	}
+	return ""
 }
 
 // getTrafficHosts returns distinct recorded hosts with counts, for the page's
@@ -4953,7 +4978,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.GlobalProxy != nil {
 		globalProxyValue := strings.TrimSpace(*req.GlobalProxy)
-		if strings.Contains(globalProxyValue, "***") || strings.Contains(globalProxyValue, "******") {
+		if globalProxyValue == "__masked__" || strings.Contains(globalProxyValue, "***") || strings.Contains(globalProxyValue, "******") {
 			globalProxyValue = s.m.GlobalProxy()
 		}
 		var proxyGuards map[string]proxyReconnectGuard

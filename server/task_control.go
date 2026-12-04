@@ -204,15 +204,49 @@ func (s *Server) applyTaskControlWithCause(t *Task, action string, pauseCause er
 		if err != nil {
 			return out, err
 		}
+		if pauseCause != agent.AbortPausedBySchedule && s.engine.beginTaskOperation(t.ID) {
+			s.engine.ResumePlanning(t)
+			s.engine.decInflight(t.ID)
+		}
 		if err := s.bindExecutionControl(ControlTaskResume, t.ID); err != nil {
 			return out, err
 		}
 		out.Queued = queued
 		out.Status = map[bool]string{true: "queued", false: "running"}[queued]
+	case "resume_planning":
+		if t.lifecycleSnapshot().Paused {
+			return s.applyTaskControlWithCause(t, "resume", pauseCause)
+		}
+		s.concMu.Lock()
+		defer s.concMu.Unlock()
+		current, exists := s.m.Task(t.ID)
+		if !exists || current != t || s.engine.IsDeleting(t.ID) {
+			return out, fmt.Errorf("任务正在删除，无法控制")
+		}
+		if !s.engine.beginTaskOperation(t.ID) {
+			return out, fmt.Errorf("任务正在删除，无法控制")
+		}
+		defer s.engine.decInflight(t.ID)
+		lifecycle := t.lifecycleSnapshot()
+		if isTerminalStatus(lifecycle.Status) {
+			return out, fmt.Errorf("终态任务不能恢复规划")
+		}
+		if lifecycle.Paused {
+			return out, fmt.Errorf("任务已暂停，请使用继续")
+		}
+		if !lifecycle.Queued && s.mode != ModeAPI {
+			s.engine.Resume(t)
+		}
+		s.engine.ResumePlanning(t)
+		if err := s.bindExecutionControl(ControlTaskResume, t.ID); err != nil {
+			return out, err
+		}
+		out.Queued = lifecycle.Queued
+		out.Status = map[bool]string{true: "queued", false: "running"}[lifecycle.Queued]
 	default:
-		return out, fmt.Errorf("action must be pause|resume")
+		return out, fmt.Errorf("action must be pause|resume|resume_planning")
 	}
-	log.Printf("[task] #%s %s", t.ID, map[string]string{"pause": "已暂停", "resume": "已继续"}[action])
+	log.Printf("[task] #%s %s", t.ID, map[string]string{"pause": "已暂停", "resume": "已继续", "resume_planning": "已恢复规划"}[action])
 	return out, nil
 }
 

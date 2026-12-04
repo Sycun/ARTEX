@@ -1116,6 +1116,7 @@ const TASK_RULE_KIND_OPTIONS = (
   ui: UITranslate,
 ): { value: AssetInterceptKind; label: string; placeholder: string }[] => [
   { value: "exact_domain", label: ui("screen.0197fed8c2149d"), placeholder: "example.gov.cn" },
+  { value: "domain_suffix", label: ui("taskUI.assetRule.domain_suffix"), placeholder: "example.gov.cn" },
   { value: "exact_ip", label: ui("screen.bece7fde434202"), placeholder: "203.0.113.10" },
   { value: "exact_url", label: ui("screen.bc6e5cd63310d1"), placeholder: "https://example.com/login" },
   { value: "fuzzy_domain", label: ui("screen.0958b6ce71b44e"), placeholder: ".gov.cn" },

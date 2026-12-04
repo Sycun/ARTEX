@@ -22,9 +22,10 @@ var noTargetTools = toolSet(
 	"Read", "Write", "Edit", "MultiEdit", "LS", "Glob", "Grep",
 	"TodoWrite", "sleep", "TaskOutput", "TaskStop", "TaskList",
 	// exploration graph, assets, findings, goals (agent.ToolSet)
-	"graph_overview", "list_findings", "list_facts", "node_detail", "expand_digest",
+	"report_planning_wait", "list_planning_continuations", "get_intent_context",
+	"graph_overview", "lease_status", "wait_for_lease", "task_brief", "list_findings", "list_facts", "node_detail", "expand_digest",
 	"get_worker_output", "get_worker_trace", "search_all_worker_traces",
-	"add_hint", "add_intent", "steer_work", "kill_work",
+	"add_hint", "add_intent", "upsert_hypothesis", "record_capability", "steer_work", "kill_work",
 	"set_goals", "set_constraints", "list_goals", "prove_goal", "goal_met",
 	"insert_assets", "add_company_scope", "add_task_scope", "list_assets",
 	"list_untested_assets", "list_companies", "report_finding", "record_fact",
@@ -38,6 +39,8 @@ var noTargetTools = toolSet(
 	"update_finding_report", "get_finding_traffic", "bind_finding_traffic",
 	"get_finding_retest_context", "record_finding_retest_result",
 	"delete_assets_by_host", "create_skill", "update_skill_file",
+	"ghidra_status", "ghidra_analyze", "ghidra_job", "ghidra_functions",
+	"ghidra_decompile", "ghidra_strings", "ghidra_attack_surface",
 	// the operator runs the command, not the platform
 	"ask_operator",
 	// recorded traffic
@@ -67,18 +70,26 @@ func ExtractTargets(toolName string, input []byte) []Target {
 	return extractDeclared(toolName, input).targets
 }
 
+func UnwrapExtraTool(toolName string, input []byte) (inner string, innerInput []byte, ok bool) {
+	if toolName != executeExtraTool {
+		return toolName, input, false
+	}
+	var in struct {
+		ToolName string          `json:"tool_name"`
+		Params   json.RawMessage `json:"params"`
+	}
+	if json.Unmarshal(input, &in) != nil || in.ToolName == "" || in.ToolName == executeExtraTool {
+		return toolName, input, false
+	}
+	return in.ToolName, in.Params, true
+}
+
 // extractDeclared reads what a tool call declares: its targets, as
 // ExtractTargets returns them, and the URLs it writes, as written, for the URL
 // block rules. A URL is kept only when it names a target.
 func extractDeclared(toolName string, input []byte) targetList {
-	if toolName == executeExtraTool {
-		var in struct {
-			ToolName string          `json:"tool_name"`
-			Params   json.RawMessage `json:"params"`
-		}
-		if json.Unmarshal(input, &in) == nil && in.ToolName != "" && in.ToolName != executeExtraTool {
-			toolName, input = in.ToolName, in.Params
-		}
+	if inner, innerInput, ok := UnwrapExtraTool(toolName, input); ok {
+		toolName, input = inner, innerInput
 	}
 	if noTargetTools[toolName] {
 		return targetList{}
@@ -197,6 +208,8 @@ func (l *targetList) scan(s string) {
 		return
 	}
 	b := []byte(s)
+	orig := make([]byte, len(b))
+	copy(orig, b)
 	blank := func(from, to int) {
 		for i := from; i < to; i++ {
 			b[i] = ' '
@@ -230,6 +243,10 @@ func (l *targetList) scan(s string) {
 		return found
 	})
 	each(reBracketed, func(m []int) bool {
+		if m[0] > 0 && (isWord(orig[m[0]-1]) || orig[m[0]-1] == ']' || orig[m[0]-1] == ')') {
+			blank(m[0], m[1])
+			return false
+		}
 		a, err := netip.ParseAddr(string(b[m[2]:m[3]]))
 		if err != nil {
 			return false

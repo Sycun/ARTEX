@@ -95,23 +95,44 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event) hook.Result {
 	if g.interceptor == nil {
 		return hook.Result{}
 	}
+	innerTool, innerInput, wrapped := intercept.UnwrapExtraTool(ev.ToolName, ev.Input)
 	rulesOn := g.interceptor.IsToolEnabled(ev.ToolName)
-	if !rulesOn && !gated {
+	innerRules := wrapped && (rulesOn || g.interceptor.IsToolEnabled(innerTool))
+	persist := intercept.IsPersistenceTool(ev.ToolName)
+	innerPersist := wrapped && intercept.IsPersistenceTool(innerTool)
+	if !rulesOn && !innerRules && !gated && !persist && !innerPersist {
 		return hook.Result{}
 	}
 	ctx = intercept.WithCall(ctx, ev.ToolName, ev.Input)
-	var dec intercept.Decision
+	var d ruleDecision
+	if innerPersist {
+		dec, ok := g.interceptor.MatchPersistence(innerTool, innerInput)
+		d.consider(dec, innerTool, innerInput, ok)
+	}
+	if innerRules {
+		dec, ok := g.interceptor.Match(innerTool, innerInput)
+		d.consider(dec, innerTool, innerInput, ok)
+	}
+	if persist {
+		dec, ok := g.interceptor.MatchPersistence(ev.ToolName, ev.Input)
+		d.consider(dec, ev.ToolName, ev.Input, ok)
+	}
 	if rulesOn {
-		matched := false
-		dec, matched = g.interceptor.Match(ev.ToolName, ev.Input)
-		if !matched {
+		if dec, ok := g.interceptor.Match(ev.ToolName, ev.Input); ok {
+			d.consider(dec, ev.ToolName, ev.Input, true)
+		} else if !d.ok {
 			if judged, ok := g.interceptor.Judge(ctx, ev.ToolName, ev.Input); ok {
-				dec = judged
+				d.consider(judged, ev.ToolName, ev.Input, true)
 			}
 		}
 	}
+	dec := d.dec
+	targetTool, targetInput := ev.ToolName, ev.Input
+	if d.ok {
+		targetTool, targetInput = d.tool, d.input
+	}
 	if dec.Action == "deny" {
-		g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, ev.ToolName, ev.Input, "denied")
+		g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, targetTool, targetInput, "denied")
 		return g.block(ev.ToolName, systemBlockMessage(dec.Message), "")
 	}
 	var unpinned []intercept.TargetRequest
@@ -123,7 +144,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event) hook.Result {
 	}
 	ask := dec.Action == "ask"
 	if dec.Action == "allow" {
-		g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, ev.ToolName, ev.Input, "allowed")
+		g.interceptor.Log(ctx, intercept.ConvIDFromContext(ctx), dec, targetTool, targetInput, "allowed")
 	}
 	if len(unpinned) > 0 {
 		res := g.gate.RequestTargets(ctx, scope, ev.ToolName, ev.Input, unpinned, askDecision(ask, dec))
@@ -138,11 +159,39 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event) hook.Result {
 		if ctx.Err() != nil {
 			return g.block(ev.ToolName, systemBlockMessage("工作已取消，平台安全管控阻止执行"), "")
 		}
-		if !g.interceptor.HandleAsk(ctx, intercept.ConvIDFromContext(ctx), dec, ev.ToolName, ev.Input) {
+		if !g.interceptor.HandleAsk(ctx, intercept.ConvIDFromContext(ctx), dec, targetTool, targetInput) {
 			return g.block(ev.ToolName, systemBlockMessage("人工审批未通过（用户拒绝或审批超时）"), "")
 		}
 	}
 	return hook.Result{}
+}
+
+func actionRank(action string) int {
+	switch action {
+	case "deny":
+		return 3
+	case "ask":
+		return 2
+	case "allow":
+		return 1
+	}
+	return 0
+}
+
+type ruleDecision struct {
+	dec   intercept.Decision
+	tool  string
+	input []byte
+	ok    bool
+}
+
+func (d *ruleDecision) consider(dec intercept.Decision, tool string, input []byte, ok bool) {
+	if !ok {
+		return
+	}
+	if !d.ok || actionRank(dec.Action) > actionRank(d.dec.Action) {
+		d.dec, d.tool, d.input, d.ok = dec, tool, input, true
+	}
 }
 
 func askDecision(ask bool, dec intercept.Decision) *intercept.Decision {

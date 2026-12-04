@@ -621,7 +621,17 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				if err := s.checkCaseReviewScope(ctx, "update_finding_report", findingCaseRequest{FindingID: json.RawMessage(i64s(fid))}); err != nil {
 					return actool.Errorf(err.Error()), nil
 				}
-				if f, err := s.m.pg.GetFinding(fid); err == nil && f != nil && f.TaskID != nil {
+				f, err := s.m.pg.GetFinding(fid)
+				if err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				if f == nil {
+					return actool.Errorf(fmt.Sprintf("未找到 finding_id=%d 对应的漏洞记录(先用 report_finding 登记)", nodeID)), nil
+				}
+				if err := s.findingReportWritableByCaller(ctx, f); err != nil {
+					return actool.Errorf(err.Error()), nil
+				}
+				if f.TaskID != nil {
 					if err := s.archiveFindingScreenshots(*f.TaskID, a.Report); err != nil {
 						return actool.Errorf("归档报告截图失败: " + err.Error()), nil
 					}

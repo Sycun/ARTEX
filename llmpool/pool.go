@@ -104,9 +104,11 @@ func (p *Pool) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[
 				return
 			}
 			lastErr = failed
-			hard := isHardFailure(failed)
-			if p.health.Trip(m.ID, trimErr(failed), hard) {
-				log.Printf("[llmpool] 配置 %q(%s) 已熔断：%s", m.Name, m.Model, trimErr(failed))
+			if !isContentPolicyRefusal(failed) {
+				hard := isHardFailure(failed)
+				if p.health.Trip(m.ID, trimErr(failed), hard) {
+					log.Printf("[llmpool] 配置 %q(%s) 已熔断：%s", m.Name, m.Model, trimErr(failed))
+				}
 			}
 			if i+1 < len(order) {
 				n := order[i+1]
@@ -143,9 +145,11 @@ func (p *Pool) Complete(ctx context.Context, req llm.CompletionRequest) (llm.Mes
 			return llm.Message{}, "", llm.Usage{}, err
 		}
 		lastErr = err
-		hard := isHardFailure(err)
-		if p.health.Trip(m.ID, trimErr(err), hard) {
-			log.Printf("[llmpool] 配置 %q(%s) 已熔断：%s", m.Name, m.Model, trimErr(err))
+		if !isContentPolicyRefusal(err) {
+			hard := isHardFailure(err)
+			if p.health.Trip(m.ID, trimErr(err), hard) {
+				log.Printf("[llmpool] 配置 %q(%s) 已熔断：%s", m.Name, m.Model, trimErr(err))
+			}
 		}
 		if i+1 < len(order) {
 			n := order[i+1]
@@ -239,11 +243,31 @@ func shouldFailover(ctx context.Context, err error) bool {
 	case code == 0:
 		return true // no status → transport-level failure (reset / DNS / timeout)
 	case code == 400:
-		return false // bad or over-long request: identical everywhere
+		return isContentPolicyRefusal(err)
 	case code == 401, code == 402, code == 403, code == 404, code == 408, code == 429:
 		return true
 	case code >= 500:
 		return true
+	}
+	return false
+}
+
+// isContentPolicyRefusal reports whether a 400 is a provider content/safety
+// refusal (which a different model may not share) rather than a malformed request.
+func isContentPolicyRefusal(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	for _, code := range []string{
+		"cyber_policy",
+		"content_policy_violation",
+		"invalid_prompt",
+		"content_filter",
+	} {
+		if strings.Contains(s, code) {
+			return true
+		}
 	}
 	return false
 }

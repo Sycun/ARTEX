@@ -124,8 +124,17 @@ const intelligence: Record<string, StatusMeta> = {
   sensitive_data: { label: "敏感数据", tone: "amber" },
 };
 
+const planning: Record<string, StatusMeta> = {
+  active: { label: "规划正常", tone: "blue" },
+  waiting: { label: "等待前置", tone: "slate" },
+  stalled: { label: "规划停滞", tone: "amber" },
+  retrying: { label: "规划重试", tone: "amber" },
+  needs_attention: { label: "需人工介入", tone: "red" },
+};
+
 const maps = {
   intelligence,
+  planning,
   intent,
   task,
   severity,
