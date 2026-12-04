@@ -42,6 +42,10 @@ func (s *sink) Requestheaders(f *mproxy.Flow) {
 	id := f.ConnContext.ClientConn.Id
 	if egress.IsPaceMarker(f.Request.Header.Get("Proxy-Authorization")) {
 		s.paced.Store(id, struct{}{})
+	} else if s.t != nil {
+		if _, paced := s.t.resolveSourceForConn(flowClientAddr(f), f.Request.Header); paced {
+			s.paced.Store(id, struct{}{})
+		}
 	}
 	f.Request.Header.Del("Proxy-Authorization")
 	if f.Request.Method == http.MethodConnect || f.Request.URL == nil {
@@ -72,6 +76,9 @@ func otherUpstream(f *mproxy.Flow) bool {
 func (s *sink) ClientDisconnected(c *mproxy.ClientConn) {
 	if c != nil {
 		s.paced.Delete(c.Id)
+		if s.t != nil && c.Conn != nil && c.Conn.RemoteAddr() != nil {
+			s.t.connAttr.Delete(c.Conn.RemoteAddr().String())
+		}
 	}
 	if s.t != nil && s.t.snaps != nil {
 		s.t.snaps.requestSweep()

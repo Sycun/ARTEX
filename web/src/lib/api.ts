@@ -27,6 +27,8 @@ import type {
   Company,
   CompanyScopeMutation,
   CompanyScopeRule,
+  ContainerProxyRoute,
+  ContainerRouteStatusItem,
   Conversation,
   ConvTokenSummary,
   CoverageAssetRefs,
@@ -83,6 +85,7 @@ import type {
   PromptVar,
   PromptVersion,
   ProxyPoolEntry,
+  ProxyRoutesState,
   ProxySwitchLog,
   RepeaterSendRequest,
   RepeaterSendResponse,
@@ -462,6 +465,9 @@ export type ScheduleInput = {
   start_time: string;
   end_time?: string;
   start_immediately?: boolean;
+  proxy_mode?: "inherit" | "direct" | "pool" | "proxy" | string;
+  proxy_pool_id?: string;
+  proxy_url?: string;
   task_ids: number[];
 };
 
@@ -477,6 +483,9 @@ function schedulePayload(input: ScheduleInput) {
     start_time: input.start_time,
     end_time: input.end_time ?? "",
     start_immediately: input.start_immediately ?? false,
+    proxy_mode: input.proxy_mode ?? "inherit",
+    proxy_pool_id: input.proxy_pool_id ?? "",
+    proxy_url: input.proxy_url ?? "",
     task_ids: input.task_ids,
   };
 }
@@ -566,6 +575,7 @@ export const api = {
     interceptRules?: AssetInterceptRuleInput[];
     credentials?: TaskCredentialInput[];
     schedule?: ScheduleInput;
+    proxyRoute?: { mode: "inherit" | "direct" | "pool" | "proxy"; proxy_pool_id?: string; proxy_url?: string; note?: string };
   }) =>
     post<Task>("/tasks", {
       name: input.name ?? "",
@@ -588,6 +598,7 @@ export const api = {
       intercept_rules: input.interceptRules ?? [], // 任务级资产拦截规则
       credentials: input.credentials ?? [],
       schedule: input.schedule ? schedulePayload(input.schedule) : undefined,
+      proxy_route: input.proxyRoute && input.proxyRoute.mode !== "inherit" ? input.proxyRoute : undefined,
     }),
   taskCredentials: (taskId: string) =>
     get<TaskCredential[]>(`/tasks/${encodeURIComponent(taskId)}/credentials`).then((r) => arr(r)),
@@ -595,6 +606,18 @@ export const api = {
     post<TaskCredential>(`/tasks/${encodeURIComponent(taskId)}/credentials`, body),
   deleteTaskCredential: (taskId: string, cid: number) =>
     del<{ ok: boolean }>(`/tasks/${encodeURIComponent(taskId)}/credentials/${cid}`),
+  schedulesWithMeta: () =>
+    get<{
+      schedules: TaskSchedule[];
+      server_time?: string;
+      server_timezone?: string;
+      server_utc_offset_minutes?: number;
+    }>("/schedules").then((r) => ({
+      schedules: arr(r.schedules),
+      server_time: r.server_time,
+      server_timezone: r.server_timezone,
+      server_utc_offset_minutes: r.server_utc_offset_minutes,
+    })),
   schedules: () => get<{ schedules: TaskSchedule[] }>("/schedules").then((r) => arr(r.schedules)),
   renameSchedule: (id: number, name: string) => patch<TaskSchedule>(`/schedules/${id}/metadata`, { name }),
   updateScheduleRemark: (id: number, remark: string) => patch<TaskSchedule>(`/schedules/${id}/remark`, { remark }),
@@ -2082,4 +2105,18 @@ export const api = {
   // 202 即返回，实际下载在后台跑，进度走 /api/update/stream。
   applyUpdate: () => post<{ ok: boolean; target: string }>(`/update/apply`),
   rollbackUpdate: () => post<{ ok: boolean }>(`/update/rollback`),
+
+  // ---- Per-Task / Session Proxy Routes ----
+  proxyRoutes: () => get<ProxyRoutesState>("/proxy/routes"),
+  proxyRoute: (scope: string, ownerId: string) =>
+    get<ContainerRouteStatusItem & { global_proxy?: string }>(
+      `/proxy/routes/${encodeURIComponent(scope)}/${encodeURIComponent(ownerId)}`,
+    ),
+  putProxyRoute: (
+    scope: string,
+    ownerId: string,
+    body: { mode: string; proxy_pool_id?: string; proxy_url?: string; note?: string },
+  ) => put<ContainerProxyRoute>(`/proxy/routes/${encodeURIComponent(scope)}/${encodeURIComponent(ownerId)}`, body),
+  deleteProxyRoute: (scope: string, ownerId: string) =>
+    del<{ deleted: string }>(`/proxy/routes/${encodeURIComponent(scope)}/${encodeURIComponent(ownerId)}`),
 };

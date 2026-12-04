@@ -26,19 +26,20 @@ import (
 // LS/Glob/Grep) plus whatever skills/MCP the key is made visible; NO pentest
 // graph/task context is injected (that stays exclusive to MainAgent).
 type ChatAgent struct {
-	prov           llm.Provider
-	model          string
-	workDir        string
-	tx             *transcript.Store
-	window         int
-	proxyAddr      string
-	proxyAddrFn    func() string
-	proxyCACert    string
-	webSearch      WebSearchOpts
-	guard          *guard.Guard // optional; nil disables intercept hooks for chat
-	nonStreamingFn func() bool  // resolver: use non-streaming (Complete) path? (nil = streaming)
-	noaEnabledFn   func() bool  // resolver: use experimental noa compaction? (nil = off)
-	maxTokensFn    func() int   // resolver: per-reply output cap (nil/0 = send no cap)
+	prov              llm.Provider
+	model             string
+	workDir           string
+	tx                *transcript.Store
+	window            int
+	proxyAddr         string
+	proxyAddrFn       func() string
+	scopedProxyAddrFn func(sessionID string) string
+	proxyCACert       string
+	webSearch         WebSearchOpts
+	guard             *guard.Guard // optional; nil disables intercept hooks for chat
+	nonStreamingFn    func() bool  // resolver: use non-streaming (Complete) path? (nil = streaming)
+	noaEnabledFn      func() bool  // resolver: use experimental noa compaction? (nil = off)
+	maxTokensFn       func() int   // resolver: per-reply output cap (nil/0 = send no cap)
 }
 
 func NewChatAgent(prov llm.Provider, model, workDir string, tx *transcript.Store, window int) *ChatAgent {
@@ -69,8 +70,9 @@ func (c *ChatAgent) maxTokens() int {
 
 // SetProxy points the chat agent's WebFetch/Bash at the recording proxy plus the
 // CA cert it trusts (empty addr = direct). Kept for parity with the other agents.
-func (c *ChatAgent) SetProxy(addr, caCert string)      { c.proxyAddr, c.proxyCACert = addr, caCert }
-func (c *ChatAgent) SetProxyProvider(fn func() string) { c.proxyAddrFn = fn }
+func (c *ChatAgent) SetProxy(addr, caCert string)                  { c.proxyAddr, c.proxyCACert = addr, caCert }
+func (c *ChatAgent) SetProxyProvider(fn func() string)             { c.proxyAddrFn = fn }
+func (c *ChatAgent) SetScopedProxyProvider(fn func(string) string) { c.scopedProxyAddrFn = fn }
 
 // SetWebSearch selects the web_search backend for the chat agent (off by default).
 func (c *ChatAgent) SetWebSearch(o WebSearchOpts) { c.webSearch = o }
@@ -190,7 +192,9 @@ func (c *ChatAgent) Chat(ctx context.Context, agentKey, sessionID, message strin
 	}
 	system, boundary := deferredSystemWithLang(sysBody, def, outputLangFrom(ctx))
 	proxyAddr := c.proxyAddr
-	if c.proxyAddrFn != nil {
+	if c.scopedProxyAddrFn != nil {
+		proxyAddr = c.scopedProxyAddrFn(sessionID)
+	} else if c.proxyAddrFn != nil {
 		proxyAddr = c.proxyAddrFn()
 	}
 	opts := agentcore.Options{

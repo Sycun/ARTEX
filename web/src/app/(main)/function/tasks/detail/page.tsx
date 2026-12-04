@@ -59,6 +59,7 @@ import { OverviewTab } from "./_tabs/overview-tab";
 import { ReportTab } from "./_tabs/report-tab";
 import { RetestsTab } from "./_tabs/retests-tab";
 import { SessionsTab } from "./_tabs/sessions-tab";
+import { TaskProxyPopoverControl } from "@/components/proxy-route-selector";
 
 const TABS = (ui: UITranslate) => [
   { value: "sessions", label: ui("screen.a63280253f17d4") },
@@ -521,6 +522,7 @@ function TaskDetailInner() {
           </code>
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
           {!(bench?.active && !bench.can_run) && <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />}
+          {!bench?.active && <TaskProxyPopoverControl taskId={task.id} proxyRoute={task.proxy_route} onUpdated={load} />}
           <StatusBadge
             stopReason={task.stop_reason}
             domain={terminal ? "task" : "engine"}

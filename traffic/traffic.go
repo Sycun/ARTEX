@@ -255,9 +255,12 @@ type Traffic struct {
 	// through (nil = dial targets directly). Both the intercepted and the
 	// transparent-passthrough paths honor it (go-mitmproxy's getUpstreamConn),
 	// so no host escapes it. Hot-swappable at runtime via SetUpstreamProxy.
-	upstream        atomic.Pointer[url.URL]
-	upstreamMu      sync.RWMutex
-	upstreamFailure func(error)
+	upstream         atomic.Pointer[url.URL]
+	upstreamMu       sync.RWMutex
+	upstreamFailure  func(error)
+	attrMu           sync.RWMutex
+	upstreamResolver UpstreamResolver
+	connAttr         sync.Map // remoteAddr(string) -> connSourceEntry
 	// index replaces the sidecar SQLite index when set (PostgreSQL + BlobStore).
 	index IndexStore
 	// ftsq writes the full-text index off the request path. Nil when fts is off.
@@ -337,7 +340,13 @@ func Open(dir, addr string) (*Traffic, error) {
 	// a direct dial. When a global egress proxy IS configured (SetUpstreamProxy),
 	// every captured request — intercepted AND transparently tunneled — is
 	// forwarded through it instead, so no host leaks the real source IP.
-	p.SetUpstreamProxy(func(*http.Request) (*url.URL, error) { return t.upstream.Load(), nil })
+	p.SetUpstreamProxy(func(req *http.Request) (*url.URL, error) {
+		if req != nil {
+			src, _ := t.resolveSourceForConn(req.RemoteAddr, req.Header)
+			return t.resolveUpstreamForSource(src), nil
+		}
+		return t.upstream.Load(), nil
+	})
 	// Fail-open: MITM every host by default, EXCEPT ones a prior request proved we
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
 	// transparently so the request still reaches the target instead of being killed.

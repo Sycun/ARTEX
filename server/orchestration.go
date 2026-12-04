@@ -83,6 +83,12 @@ func (s *Server) orchestrationTools() []actool.CoreTool {
 		s.toolUpdateFindingReport(),
 		s.toolGetFindingTraffic(),
 		s.toolBindFindingTraffic(),
+		s.toolListProxyPool(),
+		s.toolSetTaskProxy(),
+		s.toolListTaskSchedules(),
+		s.toolCreateTaskSchedule(),
+		s.toolUpdateTaskSchedule(),
+		s.toolDeleteTaskSchedule(),
 	}, s.findingCaseTools()...)
 }
 
@@ -232,6 +238,10 @@ func (s *Server) toolListTasks() actool.CoreTool {
 				} else {
 					row["llm_profile"] = fmt.Sprintf("#%d(已删除)", *llmState.ProfileID)
 				}
+				if view, _ := s.containerProxyRouteView("task", t.ID); view.Mode != "" && view.Mode != "inherit" {
+					row["proxy_mode"] = view.Mode
+					row["effective_proxy"] = view.EffectiveProxy
+				}
 				out = append(out, row)
 			}
 			return jsonResult(out)
@@ -276,6 +286,9 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			"plan_heartbeat_seconds": map[string]any{"type": "integer", "description": "可选：planner 心跳触发间隔(秒)。距上轮规划结束/任务开始满该值且期间无触发 → 触发一轮规划(兜底死锁 + 唤醒去监督飞行中的 worker)。留空或 0 = 默认 600(10min)；"},
 			"seed_first_intent":      map[string]any{"type": "boolean", "description": "可选：对于简单任务可开启，创建时直接下发一条种子意图(内容=描述+目标)让 worker 免等首轮 planner 直接开跑测试；默认 false(走标准先规划再执行)。"},
 			"output_language":        outputLanguageParam(),
+			"proxy_mode":             map[string]any{"type": "string", "enum": []string{"inherit", "direct", "pool", "proxy"}, "description": "可选：任务出口代理模式（inherit=继承全局，direct=直连，pool=代理池自动轮换，proxy=指定节点或自定义 URL）"},
+			"proxy_pool_id":          strParam("可选（proxy_mode=proxy 时）：代理池节点 ID 或名称"),
+			"proxy_url":              strParam("可选（proxy_mode=proxy 且未指定 proxy_pool_id 时）：自定义代理 URL"),
 		}, "description", "goal"),
 		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -292,6 +305,9 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				PlanHeartbeatSeconds int             `json:"plan_heartbeat_seconds"`
 				SeedFirstIntent      bool            `json:"seed_first_intent"`
 				OutputLanguage       string          `json:"output_language"`
+				ProxyMode            string          `json:"proxy_mode"`
+				ProxyPoolID          string          `json:"proxy_pool_id"`
+				ProxyURL             string          `json:"proxy_url"`
 			}
 			_ = json.Unmarshal(in, &a)
 			if strings.TrimSpace(a.Description) == "" {
@@ -342,6 +358,28 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			var llmIDs []int64
 			if pin != nil {
 				llmIDs = []int64{*pin}
+			}
+			var validatedProxy *ProxyRouteInput
+			if strings.TrimSpace(a.ProxyMode) != "" || strings.TrimSpace(a.ProxyPoolID) != "" || strings.TrimSpace(a.ProxyURL) != "" {
+				pm := strings.TrimSpace(a.ProxyMode)
+				if pm == "" {
+					pm = "proxy"
+				}
+				norm, perr := s.validateAndNormalizeProxyRoute(ProxyRouteInput{
+					Mode:        pm,
+					ProxyPoolID: a.ProxyPoolID,
+					ProxyURL:    a.ProxyURL,
+				}, nil)
+				if perr != nil {
+					return actool.Errorf("任务代理配置无效: " + perr.Error()), nil
+				}
+				if norm.Mode != "inherit" {
+					validatedProxy = &ProxyRouteInput{
+						Mode:        norm.Mode,
+						ProxyPoolID: norm.ProxyPoolID,
+						ProxyURL:    norm.ProxyURL,
+					}
+				}
 			}
 			name := ""
 			autoTitleEnabled := s.m.pg.GetBool(db.SettingTaskAutoTitle, false)
@@ -424,6 +462,11 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 					if s.entMode {
 						s.bindSpawnedTaskToParentProject(id, a.ParentRef)
 					}
+				}
+			}
+			if validatedProxy != nil {
+				if _, perr := s.setContainerProxyRoute("task", t.ID, *validatedProxy); perr != nil {
+					log.Printf("[spawn_task] 任务 #%s 应用代理路由失败: %v", t.ID, perr)
 				}
 			}
 			// 共享的建后流程,与 HTTP 建任务(server.go createTask)复用同一段 launchTask:
@@ -739,6 +782,8 @@ func (s *Server) seedOrchestrationTools() {
 	s.refreshBuiltinToolSchemas()
 	s.seedAutoDefaultBindings()
 	s.seedTaskReopenBindings()
+	s.seedProxyToolBindings()
+	s.seedScheduleToolBindings()
 	s.seedTaskCredentialBindings()
 	s.seedPlannerDefaultBindings()
 	s.seedPlannerListAssetsBinding()
@@ -833,7 +878,7 @@ func (s *Server) migrateReporterWorkflow() {
 // reaches an old DB otherwise. Preserves each tool's agent binding + enabled flag.
 // Bump the flag whenever these tools' schemas/descriptions change in code.
 func (s *Server) refreshBuiltinToolSchemas() {
-	const flag = "tool_schema_refresh_v10_spawn_output_language"
+	const flag = "tool_schema_refresh_v11_proxy_and_schedule_tools"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}

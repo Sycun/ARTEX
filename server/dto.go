@@ -76,12 +76,21 @@ type TaskDTO struct {
 	WorkerTargetCount  int                `json:"worker_target_count"` // desired worker slots
 	Zone               string             `json:"zone"`
 
-	NoResultSeconds     int          `json:"no_result_seconds"`
-	NoResultMinFindings int          `json:"no_result_min_findings"`
-	NoResultMinSeverity string       `json:"no_result_min_severity"`
-	StopReason          string       `json:"stop_reason"`
-	OutputLanguage      string       `json:"output_language"` // "zh" or "en": the language the task's LLM agents write in
-	Planning            *PlanningDTO `json:"planning,omitempty"`
+	NoResultSeconds     int                `json:"no_result_seconds"`
+	NoResultMinFindings int                `json:"no_result_min_findings"`
+	NoResultMinSeverity string             `json:"no_result_min_severity"`
+	StopReason          string             `json:"stop_reason"`
+	OutputLanguage      string             `json:"output_language"` // "zh" or "en": the language the task's LLM agents write in
+	Planning            *PlanningDTO       `json:"planning,omitempty"`
+	ProxyRoute          *TaskProxyRouteDTO `json:"proxy_route,omitempty"`
+}
+
+// TaskProxyRouteDTO summarizes a task's effective proxy route override.
+type TaskProxyRouteDTO struct {
+	Mode           string `json:"mode"`
+	ProxyPoolID    string `json:"proxy_pool_id,omitempty"`
+	ProxyURL       string `json:"proxy_url,omitempty"`
+	EffectiveProxy string `json:"effective_proxy"`
 }
 
 // PlanningDTO is a task's planner_progress row: state, why, the consecutive

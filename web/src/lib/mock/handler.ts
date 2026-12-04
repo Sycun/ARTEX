@@ -1113,6 +1113,25 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
 
   if (seg[0] === "schedules") return mockSchedules(m, path, b, new Set(mockTaskAssetIDs.values()));
 
+  if (seg[0] === "proxy" && seg[1] === "routes") {
+    if (!seg[2] && m === "GET") return { global_proxy: D.settings.global_proxy || "direct", routes: [], containers: [] };
+    if (seg[2] && seg[3]) {
+      const scope = seg[2];
+      const ownerId = seg[3];
+      if (m === "GET") {
+        return {
+          scope,
+          owner_id: ownerId,
+          mode: "inherit",
+          effective_proxy: D.settings.global_proxy || "direct",
+          global_proxy: D.settings.global_proxy || "direct",
+        };
+      }
+      if (m === "PUT") return { scope, owner_id: ownerId, mode: String(b.mode ?? "inherit") };
+      if (m === "DELETE") return { deleted: `${scope}:${ownerId}` };
+    }
+  }
+
   if (seg[0] === "notify") return mockNotifications(m, path, q, b, D.settings);
 
   // No intelligence is generated in the preview. Return the real list contract

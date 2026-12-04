@@ -100,8 +100,9 @@ type Server struct {
 	// free slots off the same snapshot and over-promote past the limit.
 	concMu sync.Mutex
 
-	cfgMu     sync.Mutex
-	chatAgent *agent.ChatAgent // conversational runner for the chat page; nil w/o LLM
+	cfgMu       sync.Mutex
+	proxyRoutes *proxyRouteRuntime
+	chatAgent   *agent.ChatAgent // conversational runner for the chat page; nil w/o LLM
 	// llmProv is the fully-decorated global provider (recorder + failover chain)
 	// installed by applyLLM. Task routers use it after an explicit chain is cleared.
 	llmProv   llm.Provider
@@ -297,6 +298,7 @@ func NewRuntime(ctx context.Context, m *Manager, skillDir string, dataDir string
 	if m.traffic != nil {
 		m.traffic.SetUpstreamFailureHandler(s.handleProxyTrafficFailure)
 	}
+	s.initProxyRoutes()
 	// Wire DB-stored prompt templates into the agents (新版方案 §3.3 / §5a). With no
 	// override row, agents keep their built-in defaults — behavior is unchanged.
 	if m.pg != nil {
@@ -779,6 +781,9 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 	s.chatAgent = agent.NewChatAgent(prov, cfg.Model, s.m.dir, tx, win) // chat page runner
 	s.chatAgent.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	s.chatAgent.SetProxyProvider(s.m.ProxyAddr)
+	s.chatAgent.SetScopedProxyProvider(func(sessionID string) string {
+		return s.proxyAddrForScope("session", sessionID)
+	})
 	s.chatAgent.SetWebSearch(s.m.WebSearchOpts())
 	s.chatAgent.SetGuard(s.chatGuard())
 	s.chatAgent.SetNonStreaming(nonStreamingResolver(cfg))
@@ -989,6 +994,9 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 	ca := agent.NewChatAgent(s.poolForBinding(id, prov, cfg), cfg.Model, s.m.dir, tx, cfg.CompactionWindow())
 	ca.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	ca.SetProxyProvider(s.m.ProxyAddr)
+	ca.SetScopedProxyProvider(func(sessionID string) string {
+		return s.proxyAddrForScope("session", sessionID)
+	})
 	ca.SetWebSearch(s.m.WebSearchOpts())
 	ca.SetGuard(s.chatGuard())
 	ca.SetNonStreaming(nonStreamingResolver(cfg))
@@ -1066,6 +1074,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/system/backup/status", s.backupStatus)
 	mux.HandleFunc("GET /api/system/backup/export", s.backupExport)
 	mux.HandleFunc("POST /api/system/backup/restore", s.backupRestore)
+
+	mux.HandleFunc("GET /api/proxy/routes", s.getProxyRoutes)
+	mux.HandleFunc("GET /api/proxy/routes/{scope}/{owner_id}", s.getProxyRoute)
+	mux.HandleFunc("PUT /api/proxy/routes/{scope}/{owner_id}", s.putProxyRoute)
+	mux.HandleFunc("DELETE /api/proxy/routes/{scope}/{owner_id}", s.deleteProxyRoute)
 
 	mux.HandleFunc("GET /api/tasks", s.listTasks)
 	mux.HandleFunc("POST /api/tasks", s.createTask)
@@ -1633,6 +1646,7 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		dto := taskDTO(t, s.resolvedTaskStatus(t))
 		dto.WorkerActualCount, dto.WorkerTargetCount = s.engine.WorkerCounts(t)
 		applyTaskArchiveBlocker(&dto, archiveBlockers)
+		s.applyTaskProxyDTO(&dto)
 		metric := metrics[t.ExpID]
 		dto.Tokens = tokenTotalDTO(metric.Tokens)
 		// prefer the live in-memory heartbeat (fresher) and fall back to the
@@ -2297,7 +2311,8 @@ type createTaskReq struct {
 	Credentials    []taskCredentialReq    `json:"credentials,omitempty"`
 	// OutputLanguage ("zh"|"en") is the language the task's LLM agents write in. Empty
 	// falls back to the X-Artex-Locale request header, then to "zh".
-	OutputLanguage string `json:"output_language,omitempty"`
+	OutputLanguage string           `json:"output_language,omitempty"`
+	ProxyRoute     *ProxyRouteInput `json:"proxy_route,omitempty"`
 }
 
 // taskCreateError is a rejected task creation: an HTTP-style status plus a
@@ -2319,7 +2334,9 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, cerr.Status, cerr.Msg)
 		return
 	}
-	writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
+	dto := taskDTO(t, s.resolvedTaskStatus(t))
+	s.applyTaskProxyDTO(&dto)
+	writeJSON(w, 201, dto)
 }
 
 // createTaskFromRequest validates a creation request, stores the task and
@@ -2373,7 +2390,36 @@ func (s *Server) createTaskFromRequest(req createTaskReq) (*Task, *taskCreateErr
 		if err := db.ValidateTaskScheduleInput(input); err != nil {
 			return nil, &taskCreateError{400, err.Error()}
 		}
+		if err := s.validateScheduleProxy(&input, nil); err != nil {
+			return nil, &taskCreateError{400, err.Error()}
+		}
 		schedule = &input
+	}
+	var validatedProxy *ProxyRouteInput
+	if req.ProxyRoute != nil {
+		norm, err := s.validateAndNormalizeProxyRoute(*req.ProxyRoute, nil)
+		if err != nil {
+			return nil, &taskCreateError{400, "任务代理配置无效：" + err.Error()}
+		}
+		if norm.Mode != "inherit" {
+			validatedProxy = &ProxyRouteInput{
+				Mode:        norm.Mode,
+				ProxyPoolID: norm.ProxyPoolID,
+				ProxyURL:    norm.ProxyURL,
+				Note:        norm.Note,
+			}
+		}
+	} else if schedule != nil && schedule.ProxyMode != "" && schedule.ProxyMode != "inherit" {
+		validatedProxy = &ProxyRouteInput{
+			Mode:        schedule.ProxyMode,
+			ProxyPoolID: schedule.ProxyPoolID,
+			ProxyURL:    schedule.ProxyURL,
+		}
+	}
+	if validatedProxy != nil && schedule != nil && (schedule.ProxyMode == "" || schedule.ProxyMode == "inherit") {
+		schedule.ProxyMode = validatedProxy.Mode
+		schedule.ProxyPoolID = validatedProxy.ProxyPoolID
+		schedule.ProxyURL = validatedProxy.ProxyURL
 	}
 	remark, err := normalizeRemark(req.Remark)
 	if err != nil {
@@ -2415,6 +2461,11 @@ func (s *Server) createTaskFromRequest(req createTaskReq) (*Task, *taskCreateErr
 			return nil, &taskCreateError{400, "关联企业不存在或无效"}
 		}
 		return nil, &taskCreateError{500, err.Error()}
+	}
+	if validatedProxy != nil {
+		if _, err := s.setContainerProxyRoute("task", t.ID, *validatedProxy); err != nil {
+			log.Printf("[task] 新建任务 #%s 应用代理路由失败: %v", t.ID, err)
+		}
 	}
 	log.Printf("[task] 新建任务 #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
 	if taskNum, parseErr := strconv.ParseInt(t.ID, 10, 64); parseErr == nil && taskNum > 0 {
@@ -2640,6 +2691,7 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 	dto.WorkerActualCount, dto.WorkerTargetCount = s.engine.WorkerCounts(t)
 	archiveBlockers, _ := s.m.PG().TaskArchiveBlockers()
 	applyTaskArchiveBlocker(&dto, archiveBlockers)
+	s.applyTaskProxyDTO(&dto)
 	if t.Store != nil {
 		if progress, err := t.Store.PlanningProgress(r.Context()); err != nil {
 			log.Printf("[tasks] detail planning state query failed for %s: %v", t.ID, err)

@@ -74,6 +74,14 @@ export interface Task {
   share_global_assets?: boolean; // opt-in global asset visibility; default false
   coverage_enabled?: boolean; // 资产覆盖度功能开关(创建时定,默认开)；false=不计算/不展示覆盖度
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
+  proxy_route?: TaskProxyRoute;
+}
+
+export interface TaskProxyRoute {
+  mode: "inherit" | "direct" | "pool" | "proxy" | string;
+  proxy_pool_id?: string;
+  proxy_url?: string;
+  effective_proxy?: string;
 }
 
 export interface TaskPlanning {
@@ -787,6 +795,10 @@ export interface TaskSchedule {
   start_time: string;
   end_time?: string;
   start_immediately: boolean;
+  proxy_mode?: "inherit" | "direct" | "pool" | "proxy" | string;
+  proxy_pool_id?: string;
+  proxy_url?: string;
+  effective_proxy?: string;
   status: "waiting" | "running" | "outside" | "completed" | "error" | "paused";
   last_window_key?: string;
   last_transition_at?: string;
@@ -2289,4 +2301,28 @@ export interface TaskFileListing {
   size: number;
   truncated: boolean;
   missing: boolean;
+}
+
+export interface ContainerProxyRoute {
+  scope: "task" | "session" | string;
+  owner_id: string;
+  mode: "inherit" | "direct" | "pool" | "proxy" | string;
+  proxy_pool_id?: string;
+  proxy_url?: string;
+  note?: string;
+  updated_at?: string;
+}
+
+export interface ContainerRouteStatusItem extends ContainerProxyRoute {
+  container_name?: string;
+  container_id?: string;
+  state?: string;
+  ip?: string;
+  effective_proxy: string;
+}
+
+export interface ProxyRoutesState {
+  global_proxy: string;
+  routes: ContainerProxyRoute[];
+  containers: ContainerRouteStatusItem[];
 }
