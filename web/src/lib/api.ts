@@ -1451,6 +1451,7 @@ export const api = {
     brave_search_api_key?: string;
     tavily_search_api_key?: string;
     deepseek_search_api_key?: string;
+    searxng_base_url?: string;
   }) => post<{ ok: boolean; error?: string; count?: number; backend?: string }>(`/settings/web-search/test`, patch),
 
   // global_proxy 传空=测直连；probe_url 省略=已保存地址，空串=默认，非空=临时覆盖。
@@ -1616,6 +1617,9 @@ export const api = {
     session_header_key = "", // 非空=测试请求也带该自定义会话头（值为一次性 session id）
     max_tokens_field = "",
     custom_headers = "",
+    vertex_project = "",
+    vertex_location = "",
+    vertex_auth_mode = "",
   ) =>
     // reply = 模型实际回复(已截断);一个字都不回的配置后端直接判失败
     post<{ ok: boolean; error?: string; latency_ms?: number; model?: string; reply?: string }>("/llm/test", {
@@ -1631,6 +1635,9 @@ export const api = {
       session_header_key,
       max_tokens_field,
       custom_headers,
+      vertex_project,
+      vertex_location,
+      vertex_auth_mode,
     }),
   llmProfiles: () => get<{ profiles: LLMProfile[] }>("/llm/profiles").then((r) => arr(r.profiles)),
   saveLLMProfile: (p: {
@@ -1658,6 +1665,9 @@ export const api = {
     price_cache_read_per_m?: number;
     price_cache_write_per_m?: number;
     retry?: LLMRetryOverride; // 本配置的重试覆盖；各项留 0 = 跟随全局重试策略
+    vertex_project?: string;
+    vertex_location?: string;
+    vertex_auth_mode?: string;
   }) => post<{ id: number }>("/llm/profiles", p),
   deleteLLMProfile: (id: string) => del<{ deleted: number }>(`/llm/profiles/${id}`),
   activateLLMProfile: (id: string) => post<{ ok: boolean }>("/llm/profiles/active", { id: Number(id) }),
@@ -1668,13 +1678,25 @@ export const api = {
   // 全局重试策略（五层各自的次数+间隔）。全 0 = 全部走内置默认。
   llmRetryPolicy: () => get<LLMRetryPolicy>("/llm/retry-policy"),
   saveLLMRetryPolicy: (p: LLMRetryPolicy) => post<LLMRetryPolicy>("/llm/retry-policy", p),
-  fetchLLMModels: (provider: string, base_url: string, api_key: string, proxy = "", profile_id?: number) =>
+  fetchLLMModels: (
+    provider: string,
+    base_url: string,
+    api_key: string,
+    proxy = "",
+    profile_id?: number,
+    vertex_project = "",
+    vertex_location = "",
+    vertex_auth_mode = "",
+  ) =>
     post<{ ok: boolean; error?: string; models?: string[] }>("/llm/models", {
       provider,
       base_url,
       api_key,
       proxy,
       profile_id,
+      vertex_project,
+      vertex_location,
+      vertex_auth_mode,
     }),
 
   // ---- agents ----
@@ -1818,6 +1840,40 @@ export const api = {
       warnings: string[] | null;
       errors: string[] | null;
     }>("/sync/scopesentry/sync", body),
+
+  // ---- 资产同步 (FOFA 数据源) ----
+  fofaConfig: () =>
+    get<{
+      endpoint: string;
+      base_url: string;
+      email: string;
+      key_set: boolean;
+      valid: boolean;
+      presets: { id: string; label: string; base_url: string; email: boolean }[];
+    }>("/sync/fofa/config"),
+  fofaSaveConfig: (body: { endpoint: string; base_url?: string; email?: string; api_key?: string }) =>
+    post<{ ok: boolean; valid: boolean }>("/sync/fofa/config", body),
+  fofaQuota: () =>
+    get<{
+      info: {
+        error?: boolean;
+        message?: string;
+        username?: string;
+        isvip?: boolean;
+        vip_level?: string | number;
+        remain_api_query?: number;
+        remain_api_data?: number;
+        expiration?: string;
+      } | null;
+    }>("/sync/fofa/quota"),
+  fofaPreview: (query: string) => post<{ match_size: number; sample: string[][] }>("/sync/fofa/preview", { query }),
+  fofaImport: (body: { query: string; size?: number; company_name?: string; create_company?: boolean }) =>
+    post<{
+      synced: Record<string, number>;
+      companies: string[] | null;
+      warnings: string[] | null;
+      errors: string[] | null;
+    }>("/sync/fofa/import", body),
 
   // ---- skills (文件系统) ----
   skills: () => get<{ skills: SkillItem[] }>("/skills").then((r) => arr(r.skills)),

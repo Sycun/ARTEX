@@ -1231,10 +1231,11 @@ export interface Settings {
   // Web search. brave_key_set / tavily_key_set reflect whether a key is stored
   // (the values are never returned). On PUT, send the corresponding field to set/clear.
   web_search_enabled: boolean;
-  web_search_backend: string; // "ddgs" | "brave-free" | "tavily" | "deepseek"
+  web_search_backend: string; // "ddgs" | "brave-free" | "tavily" | "searxng" | "deepseek"
   brave_key_set: boolean;
   tavily_key_set: boolean;
   deepseek_search_key_set: boolean;
+  searxng_base_url?: string; // self-hosted SearXNG root URL ("searxng" backend; no key). On PUT: "" clears.
   // write-only: only sent on PUT to store/clear the key.
   brave_search_api_key?: string;
   tavily_search_api_key?: string;
@@ -1386,7 +1387,7 @@ export interface NotificationDelivery {
 export interface LLMProfile {
   id: string;
   name: string;
-  format: "openai" | "anthropic" | "openai-responses" | "gemini" | "jev" | "ollama" | "bedrock-gateway";
+  format: "openai" | "anthropic" | "openai-responses" | "gemini" | "vertex" | "jev" | "ollama" | "bedrock-gateway";
   base_url?: string;
   proxy?: string;
   model: string;
@@ -1421,6 +1422,9 @@ export interface LLMProfile {
   price_cache_write_per_m?: number;
   // 本配置对重试的覆盖（建连/空响应/同 provider 安全窗口）。留空/全 0 = 跟随全局策略。
   retry?: LLMRetryOverride;
+  vertex_project?: string;
+  vertex_location?: string;
+  vertex_auth_mode?: string;
 }
 
 // ---- LLM 重试策略 ----

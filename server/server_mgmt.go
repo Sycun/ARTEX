@@ -2001,7 +2001,7 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		if existing != nil {
 			same := sameLLMRoute(p.Format, p.BaseURL, p.Proxy, existing.Format, existing.BaseURL, existing.Proxy)
-			if !same && strings.TrimSpace(p.APIKey) == "" {
+			if !same && strings.TrimSpace(p.APIKey) == "" && p.Format != "ollama" && !(p.Format == "vertex" && p.VertexAuthMode != "service_account") {
 				writeErr(w, http.StatusBadRequest, "changing the endpoint or proxy requires a new API key")
 				return
 			}
@@ -2193,11 +2193,14 @@ func (s *Server) pgLLMPoolReset(w http.ResponseWriter, r *http.Request) {
 // to the OpenAI endpoint at the stripped root.
 func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Provider  string `json:"provider"` // "openai" | "anthropic" | "openai-responses" | "gemini" | "jev"
-		BaseURL   string `json:"base_url"`
-		APIKey    string `json:"api_key"`
-		Proxy     string `json:"proxy"`
-		ProfileID *int64 `json:"profile_id"` // fallback: use stored key from this profile
+		Provider       string `json:"provider"` // "openai" | "anthropic" | "openai-responses" | "gemini" | "vertex" | "jev" | "ollama"
+		BaseURL        string `json:"base_url"`
+		APIKey         string `json:"api_key"`
+		Proxy          string `json:"proxy"`
+		ProfileID      *int64 `json:"profile_id"` // fallback: use stored key from this profile
+		VertexProject  string `json:"vertex_project"`
+		VertexLocation string `json:"vertex_location"`
+		VertexAuthMode string `json:"vertex_auth_mode"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -2208,6 +2211,9 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	// Resolve API key: form input > profile stored key, and only when the
 	// request is for that profile's provider and normalized base URL.
 	apiKey := strings.TrimSpace(req.APIKey)
+	vertexProject := strings.TrimSpace(req.VertexProject)
+	vertexLocation := strings.TrimSpace(req.VertexLocation)
+	vertexAuthMode := strings.TrimSpace(req.VertexAuthMode)
 	if req.ProfileID != nil && s.m != nil && s.m.pg != nil {
 		if p, err := s.m.pg.ProfileByID(*req.ProfileID); err == nil && p != nil {
 			if provider == "" {
@@ -2216,7 +2222,16 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 			if baseURL == "" {
 				baseURL = p.BaseURL
 			}
-			if apiKey == "" {
+			if vertexProject == "" {
+				vertexProject = p.VertexProject
+			}
+			if vertexLocation == "" {
+				vertexLocation = p.VertexLocation
+			}
+			if vertexAuthMode == "" {
+				vertexAuthMode = p.VertexAuthMode
+			}
+			if apiKey == "" && !(provider == "vertex" && vertexAuthMode == "adc") {
 				if !sameLLMRoute(provider, baseURL, req.Proxy, p.Format, p.BaseURL, p.Proxy) {
 					writeJSON(w, 200, map[string]any{"ok": false, "error": withheldLLMKeyMessage(true)})
 					return
@@ -2229,7 +2244,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	if provider == "ollama" && apiKey == "" {
 		apiKey = "ollama"
 	}
-	if apiKey == "" {
+	if provider != "vertex" && apiKey == "" {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": "未提供 API Key"})
 		return
 	}
@@ -2295,6 +2310,25 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	case "gemini":
 		b := agent.GeminiBaseWithVersion(baseURL)
 		candidates = append(candidates, candidate{b + "/models?pageSize=1000", geminiHdr()})
+	case "vertex":
+		vcfg := agent.ConfigFrom("vertex", "", baseURL, apiKey, req.Proxy)
+		vcfg.VertexProject = vertexProject
+		if vertexLocation != "" {
+			vcfg.VertexLocation = vertexLocation
+		}
+		vcfg.VertexAuthMode = vertexAuthMode
+		if err := s.applyLLMProbeGuard(&vcfg); err != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
+		tok, tokErr := agent.VertexAccessToken(r.Context(), vcfg)
+		if tokErr != nil {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": tokErr.Error()})
+			return
+		}
+		h := http.Header{}
+		h.Set("Authorization", "Bearer "+tok)
+		candidates = append(candidates, candidate{agent.VertexModelsURL(baseURL, vcfg.VertexLocation), h})
 	case "ollama":
 		b := strings.TrimRight(strings.TrimSuffix(baseURL, "/chat/completions"), "/")
 		if b == "" {
@@ -2364,12 +2398,15 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 				Name                       string   `json:"name"`
 				SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
 			} `json:"models"`
+			PublisherModels []struct {
+				Name string `json:"name"`
+			} `json:"publisherModels"`
 		}
 		if err := json.Unmarshal(body, &parsed); err != nil {
 			lastErr = "解析响应失败: " + err.Error()
 			continue
 		}
-		models := make([]string, 0, len(parsed.Data)+len(parsed.Models))
+		models := make([]string, 0, len(parsed.Data)+len(parsed.Models)+len(parsed.PublisherModels))
 		for _, m := range parsed.Data {
 			if m.ID != "" {
 				models = append(models, m.ID)
@@ -2381,6 +2418,14 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				id := strings.TrimPrefix(strings.TrimSpace(m.Name), "models/")
+				if id != "" {
+					models = append(models, id)
+				}
+			}
+		}
+		if len(models) == 0 && len(parsed.PublisherModels) > 0 {
+			for _, m := range parsed.PublisherModels {
+				id := strings.TrimPrefix(strings.TrimSpace(m.Name), "publishers/google/models/")
 				if id != "" {
 					models = append(models, id)
 				}

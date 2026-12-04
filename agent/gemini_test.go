@@ -381,6 +381,13 @@ func TestSanitizeGeminiSchemaEdgeCases(t *testing.T) {
 			"const_field": map[string]any{
 				"const": "fixed",
 			},
+			"enum_with_empty": map[string]any{
+				"type": "string",
+				"enum": []string{"", "low", "medium"},
+			},
+			"empty_const": map[string]any{
+				"const": "",
+			},
 		},
 	}
 	got := sanitizeGeminiTopSchema(raw)
@@ -401,5 +408,13 @@ func TestSanitizeGeminiSchemaEdgeCases(t *testing.T) {
 	cf := props["const_field"].(map[string]any)
 	if cf["type"] != "string" || len(cf["enum"].([]string)) != 1 || cf["enum"].([]string)[0] != "fixed" {
 		t.Fatalf("const_field=%v", cf)
+	}
+	ee := props["enum_with_empty"].(map[string]any)
+	if gotEnum, ok := ee["enum"].([]string); !ok || len(gotEnum) != 2 || gotEnum[0] != "low" || gotEnum[1] != "medium" {
+		t.Fatalf("enum_with_empty=%v", ee)
+	}
+	ec := props["empty_const"].(map[string]any)
+	if ec["type"] != "string" || ec["enum"] != nil {
+		t.Fatalf("empty_const=%v", ec)
 	}
 }

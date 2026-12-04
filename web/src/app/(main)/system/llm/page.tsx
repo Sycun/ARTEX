@@ -62,6 +62,7 @@ const MAX_TOKENS_FIELD_HINTS = (ui: UITranslate): Record<string, string> => ({
   anthropic: ui("screen.55138cdb37fe16"),
   "openai-responses": ui("screen.82b05dbd905574"),
   gemini: ui("llm.maxTokensFieldHint.gemini"),
+  vertex: ui("llm.maxTokensFieldHint.vertex"),
 });
 const EFFORT_LEVELS = (ui: UITranslate): { value: string; label: string }[] => [
   { value: NONE, label: ui("screen.d703a9bcd8b626") },
@@ -82,7 +83,13 @@ function cooldownText(secs: number) {
 // 其余状态来自轮询的熔断记录（轮询关着时不会产生新记录，此时「正常」= 没有已知故障）。
 type Health = { label: string; cls: string; hint?: string };
 function healthOf(p: LLMProfile, m: LLMPoolMember | undefined, ui: UITranslate): Health {
-  if (!p.api_key_hint && p.format !== "ollama") {
+  const missingCreds =
+    p.format === "ollama"
+      ? false
+      : p.format === "vertex"
+        ? !p.vertex_project || (p.vertex_auth_mode === "service_account" && !p.api_key_hint)
+        : !p.api_key_hint;
+  if (missingCreds) {
     return {
       label: ui("screen.3c87680f913852"),
       cls: "border-muted-foreground/40 text-muted-foreground",
@@ -340,6 +347,9 @@ function ProfileSheet({
   const [proxy, setProxy] = React.useState("");
   const [apiKey, setApiKey] = React.useState("");
   const [keyHint, setKeyHint] = React.useState("");
+  const [vertexProject, setVertexProject] = React.useState("");
+  const [vertexLocation, setVertexLocation] = React.useState("global");
+  const [vertexAuthMode, setVertexAuthMode] = React.useState<"adc" | "service_account">("adc");
   const [rps, setRps] = React.useState("0");
   const [rpm, setRpm] = React.useState("0");
   const [cw, setCw] = React.useState("0"); // 上下文窗口(K tokens);0=默认200K
@@ -373,6 +383,9 @@ function ProfileSheet({
     setModel(profile?.model ?? (profile?.format === "jev" ? "jev-latest" : ""));
     setBaseUrl(profile?.base_url ?? "");
     setProxy(profile?.proxy ?? "");
+    setVertexProject(profile?.vertex_project ?? "");
+    setVertexLocation(profile?.vertex_location || "global");
+    setVertexAuthMode(profile?.vertex_auth_mode === "service_account" ? "service_account" : "adc");
     setRps(String(profile?.rate_per_second ?? 0));
     setRpm(String(profile?.rate_per_minute ?? 0));
     setCw(String(profile?.context_window_k ?? 0));
@@ -403,7 +416,16 @@ function ProfileSheet({
     setLoadingModels(true);
     setModels([]);
     try {
-      const r = await api.fetchLLMModels(format, baseUrl, apiKey, proxy, profileId);
+      const r = await api.fetchLLMModels(
+        format,
+        baseUrl,
+        apiKey,
+        proxy,
+        profileId,
+        format === "vertex" ? vertexProject.trim() : "",
+        format === "vertex" ? vertexLocation.trim() : "",
+        format === "vertex" ? vertexAuthMode : "",
+      );
       if (r.ok && r.models && r.models.length > 0) {
         setModels(r.models);
         setModelsOpen(true);
@@ -437,6 +459,9 @@ function ProfileSheet({
         sessionHeaderKey.trim(),
         format === "openai" ? toStore(maxTokensField) : "",
         customHeaders,
+        format === "vertex" ? vertexProject.trim() : "",
+        format === "vertex" ? vertexLocation.trim() : "",
+        format === "vertex" ? vertexAuthMode : "",
       );
       // 回复内容一并展示：看得见模型确实说了话，才算和会话里跑通是一回事。
       if (r.ok)
@@ -466,7 +491,7 @@ function ProfileSheet({
         model: model.trim(),
         base_url: baseUrl.trim(),
         proxy: proxy.trim(),
-        api_key: apiKey,
+        api_key: format === "vertex" && vertexAuthMode === "adc" ? "" : apiKey,
         rate_per_second: Number(rps) || 0,
         rate_per_minute: Number(rpm) || 0,
         context_window_k: Number(cw) || 0,
@@ -486,6 +511,9 @@ function ProfileSheet({
         price_cache_read_per_m: Number(priceCacheRead) || 0,
         price_cache_write_per_m: Number(priceCacheWrite) || 0,
         retry,
+        vertex_project: format === "vertex" ? vertexProject.trim() : "",
+        vertex_location: format === "vertex" ? vertexLocation.trim() || "global" : "",
+        vertex_auth_mode: format === "vertex" ? vertexAuthMode : "",
       });
       if (isNew) toast.success(ui("screen.f829d810ba52c6", { v0: name.trim() }));
       else toast.success(profile?.is_default ? ui("screen.99d4670a4b1381") : ui("screen.1bd91a7d0c53c9"));
@@ -548,6 +576,7 @@ function ProfileSheet({
                   <SelectItem value="openai-responses">OpenAI (Responses API)</SelectItem>
                   <SelectItem value={OPENAI_COMPATIBLE_PRESET}>{ui("llm.format.openaiCompatible")}</SelectItem>
                   <SelectItem value="gemini">Google Gemini</SelectItem>
+                  <SelectItem value="vertex">{ui("llm.format.vertex")}</SelectItem>
                   <SelectItem value="jev">{ui("screen.1959e996efa50a")}</SelectItem>
                   <SelectItem value="ollama">{ui("llm.format.ollama")}</SelectItem>
                   <SelectItem value="bedrock-gateway">{ui("llm.format.bedrock")}</SelectItem>
@@ -562,7 +591,7 @@ function ProfileSheet({
               <Input
                 id="p-model"
                 className="font-mono"
-                placeholder={format === "gemini" ? "gemini-2.5-pro" : "claude-opus-4-8"}
+                placeholder={format === "gemini" || format === "vertex" ? "gemini-2.5-pro" : "claude-opus-4-8"}
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
               />
@@ -619,7 +648,9 @@ function ProfileSheet({
                   ? OPENAI_COMPATIBLE_BASE_PLACEHOLDER
                   : format === "gemini"
                     ? "https://generativelanguage.googleapis.com/v1beta"
-                    : "https://api.openai.com/v1"
+                    : format === "vertex"
+                      ? "https://aiplatform.googleapis.com/v1"
+                      : "https://api.openai.com/v1"
               }
               value={baseUrl}
               onChange={(e) => setBaseUrl(e.target.value)}
@@ -655,17 +686,87 @@ function ProfileSheet({
             </p>
           </div>
 
-          <div className="grid gap-2">
-            <Label htmlFor="p-api-key">API Key</Label>
-            <Input
-              id="p-api-key"
-              type="password"
-              placeholder={keyHint ? ui("screen.d717c6180a8bd7", { v0: keyHint }) : "sk-…"}
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-            />
-            {format === "ollama" ? <p className="text-muted-foreground text-xs">{ui("llm.ollamaKeyHint")}</p> : null}
-          </div>
+          {format === "vertex" ? (
+            <div className="grid gap-4 rounded-lg border p-3">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="grid gap-2">
+                  <Label htmlFor="p-vertex-project">{ui("llm.vertex.project")}</Label>
+                  <Input
+                    id="p-vertex-project"
+                    className="font-mono"
+                    placeholder="my-gcp-project"
+                    value={vertexProject}
+                    onChange={(e) => setVertexProject(e.target.value)}
+                  />
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="p-vertex-location">{ui("llm.vertex.location")}</Label>
+                  <Input
+                    id="p-vertex-location"
+                    className="font-mono"
+                    placeholder="global"
+                    value={vertexLocation}
+                    onChange={(e) => setVertexLocation(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="grid gap-2">
+                <Label>{ui("llm.vertex.authMode")}</Label>
+                <Select
+                  value={vertexAuthMode}
+                  onValueChange={(v) => setVertexAuthMode(v === "service_account" ? "service_account" : "adc")}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="adc">{ui("llm.vertex.authAdc")}</SelectItem>
+                    <SelectItem value="service_account">{ui("llm.vertex.authServiceAccount")}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              {vertexAuthMode === "service_account" && (
+                <div className="grid gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor="p-api-key">{ui("llm.vertex.saLabel")}</Label>
+                    <label className="cursor-pointer text-primary text-xs hover:underline">
+                      {ui("llm.vertex.uploadJson")}
+                      <input
+                        type="file"
+                        accept=".json,application/json"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          void file.text().then((txt) => setApiKey(txt));
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <Input
+                    id="p-api-key"
+                    type="password"
+                    className="font-mono"
+                    placeholder={keyHint ? ui("screen.d717c6180a8bd7", { v0: keyHint }) : ui("llm.vertex.saPlaceholder")}
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                  />
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="grid gap-2">
+              <Label htmlFor="p-api-key">API Key</Label>
+              <Input
+                id="p-api-key"
+                type="password"
+                placeholder={keyHint ? ui("screen.d717c6180a8bd7", { v0: keyHint }) : "sk-…"}
+                value={apiKey}
+                onChange={(e) => setApiKey(e.target.value)}
+              />
+              {format === "ollama" ? <p className="text-muted-foreground text-xs">{ui("llm.ollamaKeyHint")}</p> : null}
+            </div>
+          )}
 
           {format === "bedrock-gateway" ? (
             <div className="grid gap-2">

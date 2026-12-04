@@ -115,6 +115,10 @@ export const notifyMessages = {
     "每行 KEY=VALUE，例如 Authorization=Bearer xxx",
     "One KEY=VALUE per line, for example Authorization=Bearer xxx",
   ],
+  "notify.fields.slackHelp": [
+    "在 Slack 的 api.slack.com/apps 创建应用并启用 Incoming Webhooks，点击 Add New Webhook 选择频道或私信后将 URL 粘贴于此。每个 URL 对应单一目的地；请按密钥妥善保管。",
+    "In Slack: create an app at api.slack.com/apps, turn on Incoming Webhooks, click 'Add New Webhook', pick a channel (or yourself for direct messages) and paste the URL here. Each URL posts to one destination; treat the URL as a secret.",
+  ],
   "notify.fields.bodyTemplate": ["请求体模板", "Body template"],
   "notify.fields.apiUrl": ["API 地址", "API URL"],
   "notify.fields.apiUrlHelp": [

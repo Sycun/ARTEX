@@ -354,6 +354,7 @@ type Manager struct {
 	braveKey         string
 	tavilyKey        string
 	webSearchProxy   string
+	searxngURL       string // base URL of the self-hosted SearXNG instance (backend "searxng"; no key)
 	// globalProxy is the egress proxy all target traffic routes through
 	// (http/https/socks5, optional user:pass). Empty = direct. When traffic
 	// capture is on it becomes the MITM's upstream; when capture is off it is
@@ -398,6 +399,7 @@ const (
 	settingTavilyKey           = "tavily_search_api_key"
 	settingDeepSeekSearchKey   = "deepseek_search_api_key"
 	settingWebSearchProxy      = "web_search_proxy"
+	settingSearXNGURL          = "searxng_base_url"
 	// settingGlobalProxy is the global egress proxy for all target traffic
 	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
 	// only routes the search backend) and the per-profile LLM proxy.
@@ -764,6 +766,8 @@ func newManager(dir, proxyAddr, mode string) (*Manager, error) {
 		log.Printf("[llmusage] create table: %v", err)
 	}
 	m := &Manager{dir: dir, pg: pg, pgDSN: dsn, assets: pg.Assets(), tasks: map[string]*Task{}, interceptor: intercept.New(pg)}
+	m.interceptor.SetUpstreamProxyCheck(func() bool { return m.ProxyAddr() != "" })
+	m.interceptor.SetDerivedExemptions(m.targetGateEndpoints)
 	if fp, ferr := newDynamicForwardProxy(func() string { return m.GlobalProxy() }); ferr == nil {
 		m.forwardProxy = fp
 		// An empty runtime route means direct egress, even when the persisted
@@ -858,6 +862,9 @@ func newManager(dir, proxyAddr, mode string) (*Manager, error) {
 	}
 	if v, ok, _ := pg.GetSetting(settingWebSearchProxy); ok {
 		m.webSearchProxy = v
+	}
+	if v, ok, _ := pg.GetSetting(settingSearXNGURL); ok {
+		m.searxngURL = v
 	}
 	// Global egress proxy (default: direct). When capture is on, feed it to the
 	// MITM as its upstream so recorded traffic exits through it; when capture is
@@ -1000,11 +1007,59 @@ func (m *Manager) WebSearchOpts() agent.WebSearchOpts {
 	if on && backend == deepSeekWebSearchBackend && m.deepSeekSearchKey() == "" {
 		on = false
 	}
-	o := agent.WebSearchOpts{Enabled: on, Backend: backend, BraveKey: braveKey, TavilyKey: tavilyKey, Proxy: proxy}
+	searxngURL := m.SearXNGURL()
+	if on && backend == agent.BackendSearXNG && searxngURL == "" {
+		on = false
+	}
+	o := agent.WebSearchOpts{Enabled: on, Backend: backend, BraveKey: braveKey, TavilyKey: tavilyKey, Proxy: proxy, SearXNGURL: searxngURL}
 	if backend == deepSeekWebSearchBackend {
 		o.DeepSeekAPIKey = m.deepSeekSearchKey()
 	}
 	return o
+}
+
+func (m *Manager) SearXNGURL() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.searxngURL
+}
+
+func (m *Manager) SetSearXNGURL(raw string) error {
+	u, err := agent.NormalizeSearXNGURL(raw)
+	if err != nil {
+		return err
+	}
+	if err := m.pg.SetSetting(settingSearXNGURL, u); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.searxngURL = u
+	m.mu.Unlock()
+	return nil
+}
+
+var searchBackendEndpoints = map[string]string{
+	"ddgs":       "https://html.duckduckgo.com",
+	"brave-free": "https://api.search.brave.com",
+	"tavily":     "https://api.tavily.com",
+}
+
+func (m *Manager) targetGateEndpoints() []string {
+	var out []string
+	if m.pg != nil {
+		profiles, _ := m.pg.ListProfiles()
+		for _, p := range profiles {
+			out = append(out, p.BaseURL, p.Proxy)
+		}
+	}
+	on, backend, _, _, searchProxy := m.WebSearch()
+	if on {
+		out = append(out, searchBackendEndpoints[backend])
+		if backend == agent.BackendSearXNG {
+			out = append(out, m.SearXNGURL())
+		}
+	}
+	return append(out, searchProxy, m.ProxyAddr(), m.GlobalProxy())
 }
 
 func (m *Manager) deepSeekSearchKey() string {

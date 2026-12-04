@@ -11,6 +11,7 @@ export const KIND_LABEL: Record<string, string> = {
   webhook: "notify.kinds.webhook",
   telegram: "Telegram",
   email: "notify.kinds.email",
+  slack: "Slack",
 };
 
 // 各渠道的配置字段定义。
@@ -65,6 +66,15 @@ export const CHANNEL_FIELDS: Record<string, FieldDef[]> = {
       label: "notify.fields.webhook",
       kind: "text",
       placeholder: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...",
+    },
+  ],
+  slack: [
+    {
+      key: "webhook",
+      label: "notify.fields.webhook",
+      kind: "text",
+      placeholder: "https://hooks.slack.com/services/...",
+      help: "notify.fields.slackHelp",
     },
   ],
   webhook: [

@@ -407,7 +407,7 @@ CREATE TABLE IF NOT EXISTS settings (
 CREATE TABLE IF NOT EXISTS llm_profiles (
     id               BIGSERIAL PRIMARY KEY,
     name             TEXT NOT NULL UNIQUE,
-    format           TEXT NOT NULL CHECK (format IN ('openai','anthropic','openai-responses','gemini','jev','ollama','bedrock-gateway')),
+    format           TEXT NOT NULL CHECK (format IN ('openai','anthropic','openai-responses','gemini','vertex','jev','ollama','bedrock-gateway')),
     base_url         TEXT,
     proxy            TEXT,
     model            TEXT NOT NULL,
@@ -464,7 +464,12 @@ ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS streaming    BOOLEAN NOT NULL 
 -- 每次启动执行,幂等:先删旧 CHECK 再建新 CHECK。不得拿掉既有 gemini / jev。
 ALTER TABLE llm_profiles DROP CONSTRAINT IF EXISTS llm_profiles_format_check;
 ALTER TABLE llm_profiles ADD  CONSTRAINT llm_profiles_format_check
-    CHECK (format IN ('openai','anthropic','openai-responses','gemini','jev','ollama','bedrock-gateway'));
+    CHECK (format IN ('openai','anthropic','openai-responses','gemini','vertex','jev','ollama','bedrock-gateway'));
+
+-- Vertex AI 配置字段（仅 format='vertex' 使用）；补旧库。
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS vertex_project   TEXT NOT NULL DEFAULT '';
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS vertex_location  TEXT NOT NULL DEFAULT '';
+ALTER TABLE llm_profiles ADD COLUMN IF NOT EXISTS vertex_auth_mode TEXT NOT NULL DEFAULT '';
 
 -- 输出上限及其字段名；补旧库。默认 0 / '' = 不发送上限、沿用 max_tokens 字段名，
 -- 旧配置行为完全不变。

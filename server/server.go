@@ -617,8 +617,13 @@ func (s *Server) loadLLMConfig() (agent.Config, bool) {
 	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
 	cfg.SessionHeaderKey = p.SessionHeaderKey
 	cfg.CustomHeaders = p.CustomHeaders
+	cfg.VertexProject = p.VertexProject
+	if p.VertexLocation != "" {
+		cfg.VertexLocation = p.VertexLocation
+	}
+	cfg.VertexAuthMode = p.VertexAuthMode
 	s.applyProfileRetry(&cfg, p)
-	if cfg.NeedsAPIKey() && cfg.APIKey == "" {
+	if !cfg.HasCredentials() {
 		return cfg, false
 	}
 	s.cfgMu.Lock()
@@ -675,7 +680,7 @@ func (s *Server) saveLLMConfig(cfg agent.Config) error {
 		MaxTokens: maxTokens, MaxTokensField: maxTokensField, SessionHeaderKey: sessionHeaderKey,
 		CustomHeaders: customHeaders, PriceInputPerM: priceIn, PriceOutputPerM: priceOut,
 		PriceCacheReadPerM: priceCacheRead, PriceCacheWritePerM: priceCacheWrite,
-		Retry: retry,
+		Retry: retry, VertexProject: cfg.VertexProject, VertexLocation: cfg.VertexLocation, VertexAuthMode: cfg.VertexAuthMode,
 	})
 	if err != nil {
 		return err
@@ -818,8 +823,13 @@ func (s *Server) profileConfig(p *db.LLMProfile) (agent.Config, bool) {
 	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
 	cfg.SessionHeaderKey = p.SessionHeaderKey
 	cfg.CustomHeaders = p.CustomHeaders
+	cfg.VertexProject = p.VertexProject
+	if p.VertexLocation != "" {
+		cfg.VertexLocation = p.VertexLocation
+	}
+	cfg.VertexAuthMode = p.VertexAuthMode
 	s.applyProfileRetry(&cfg, p)
-	if cfg.NeedsAPIKey() && cfg.APIKey == "" {
+	if !cfg.HasCredentials() {
 		return cfg, false
 	}
 	return cfg, true
@@ -1367,6 +1377,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/sync/scopesentry/projects", s.syncSSProjects)
 	mux.HandleFunc("GET /api/sync/scopesentry/tasks", s.syncSSTasks)
 	mux.HandleFunc("POST /api/sync/scopesentry/sync", s.syncSSRun)
+	// 资产同步 — FOFA 数据源（官方/第三方代理/自定义端点）
+	mux.HandleFunc("GET /api/sync/fofa/config", s.fofaConfigGet)
+	mux.HandleFunc("POST /api/sync/fofa/config", s.fofaConfigSet)
+	mux.HandleFunc("GET /api/sync/fofa/quota", s.fofaQuota)
+	mux.HandleFunc("POST /api/sync/fofa/preview", s.fofaPreview)
+	mux.HandleFunc("POST /api/sync/fofa/import", s.fofaImport)
 	// Skill CRUD (文件系统)
 	mux.HandleFunc("GET /api/skills", s.fsListSkills)
 	mux.HandleFunc("POST /api/skills", s.fsCreateSkill)
@@ -1942,6 +1958,9 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		ContextWindowK  int     `json:"context_window_k"`
 		ThinkingType    string  `json:"thinking_type"`
 		ReasoningEffort string  `json:"reasoning_effort"`
+		VertexProject   string  `json:"vertex_project"`
+		VertexLocation  string  `json:"vertex_location"`
+		VertexAuthMode  string  `json:"vertex_auth_mode"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -1951,6 +1970,11 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	cfg.RatePerSecond, cfg.RatePerMinute = req.RatePerSecond, req.RatePerMinute
 	cfg.ThinkingType = req.ThinkingType
 	cfg.ReasoningEffort = req.ReasoningEffort
+	cfg.VertexProject = strings.TrimSpace(req.VertexProject)
+	if loc := strings.TrimSpace(req.VertexLocation); loc != "" {
+		cfg.VertexLocation = loc
+	}
+	cfg.VertexAuthMode = strings.TrimSpace(req.VertexAuthMode)
 	if k := req.ContextWindowK; k > 0 { // 0 = keep default (200K); cap at 1M
 		if k > 1000 {
 			k = 1000
@@ -1960,10 +1984,14 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 	s.cfgMu.Lock()
 	saved := s.llmCfg
 	s.cfgMu.Unlock()
-	if cfg.APIKey == "" && sameLLMRoute(req.Provider, req.BaseURL, cfg.Proxy, saved.Provider(), saved.BaseURL, saved.Proxy) {
+	if cfg.APIKey == "" && !(cfg.Format == agent.FormatVertex && cfg.VertexAuthMode == "adc") && sameLLMRoute(req.Provider, req.BaseURL, cfg.Proxy, saved.Provider(), saved.BaseURL, saved.Proxy) {
 		cfg.APIKey = saved.APIKey
 	}
-	if cfg.NeedsAPIKey() && cfg.APIKey == "" {
+	if !cfg.HasCredentials() {
+		if cfg.Format == agent.FormatVertex && cfg.VertexProject == "" {
+			writeErr(w, 400, "vertex_project required")
+			return
+		}
 		writeErr(w, 400, withheldLLMKeyMessage(saved.APIKey != ""))
 		return
 	}
@@ -2008,6 +2036,9 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		SessionHeaderKey string  `json:"session_header_key"` // 非空=测试时也带该自定义会话头，值为一次性随机 session id
 		CustomHeaders    string  `json:"custom_headers"`
 		MaxTokensField   *string `json:"max_tokens_field"`
+		VertexProject    string  `json:"vertex_project"`
+		VertexLocation   string  `json:"vertex_location"`
+		VertexAuthMode   string  `json:"vertex_auth_mode"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -2090,6 +2121,11 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	// 直接 400，必须在测试路径上也带上，否则"对话通、测试 400"。
 	cfg.SessionHeaderKey = req.SessionHeaderKey
 	cfg.CustomHeaders = req.CustomHeaders
+	cfg.VertexProject = strings.TrimSpace(req.VertexProject)
+	if loc := strings.TrimSpace(req.VertexLocation); loc != "" {
+		cfg.VertexLocation = loc
+	}
+	cfg.VertexAuthMode = strings.TrimSpace(req.VertexAuthMode)
 	if req.MaxTokensField != nil {
 		cfg.MaxTokensField = strings.TrimSpace(*req.MaxTokensField)
 	}
@@ -2119,6 +2155,19 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 			cfg.Stream = *req.Streaming
 			cfg.SessionHeaderKey = req.SessionHeaderKey
 			cfg.CustomHeaders = req.CustomHeaders
+			cfg.VertexProject = strings.TrimSpace(req.VertexProject)
+			if cfg.VertexProject == "" {
+				cfg.VertexProject = p.VertexProject
+			}
+			if loc := strings.TrimSpace(req.VertexLocation); loc != "" {
+				cfg.VertexLocation = loc
+			} else if p.VertexLocation != "" {
+				cfg.VertexLocation = p.VertexLocation
+			}
+			cfg.VertexAuthMode = strings.TrimSpace(req.VertexAuthMode)
+			if cfg.VertexAuthMode == "" {
+				cfg.VertexAuthMode = p.VertexAuthMode
+			}
 			if req.MaxTokensField != nil {
 				cfg.MaxTokensField = strings.TrimSpace(*req.MaxTokensField)
 			}
@@ -2163,7 +2212,11 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 			withheld = true
 		}
 	}
-	if cfg.NeedsAPIKey() && cfg.APIKey == "" {
+	if !cfg.HasCredentials() {
+		if cfg.Format == agent.FormatVertex && cfg.VertexProject == "" {
+			writeJSON(w, 200, map[string]any{"ok": false, "error": "未提供 GCP Project"})
+			return
+		}
 		writeJSON(w, 200, map[string]any{"ok": false, "error": withheldLLMKeyMessage(withheld)})
 		return
 	}
@@ -4644,6 +4697,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"brave_key_set":                        strings.TrimSpace(braveKey) != "",
 		"tavily_key_set":                       strings.TrimSpace(tavilyKey) != "",
 		"deepseek_search_key_set":              s.m.deepSeekSearchKey() != "",
+		"searxng_base_url":                     s.m.SearXNGURL(),
 		"web_search_proxy":                     maskSecrets(proxy),             // 独立出口代理(http/https/socks5)，空=直连
 		"global_proxy":                         maskSecrets(s.m.GlobalProxy()), // 全局出口代理(http/https/socks5)，所有目标流量走它，空=直连
 		"proxy_pool":                           func() []ProxyPoolEntry { e, _, _ := s.m.ProxyPoolSnapshot(); return e }(),
@@ -4749,6 +4803,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		BraveKey               *string       `json:"brave_search_api_key"`
 		TavilyKey              *string       `json:"tavily_search_api_key"`
 		DeepSeekSearchKey      *string       `json:"deepseek_search_api_key"`
+		SearXNGURL             *string       `json:"searxng_base_url"` // 自建 SearXNG 根地址("searxng" 后端)；null=不改，""=清空
 		WebSearchProxy         *string       `json:"web_search_proxy"` // 独立出口代理(http/https/socks5)；null=不改，""=清空
 		GlobalProxy            *string       `json:"global_proxy"`     // 全局出口代理(http/https/socks5)；null=不改，""=清空(直连)
 		ProxyRotateTimed       *bool         `json:"proxy_rotate_timed_enabled"`
@@ -5095,6 +5150,13 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.SearXNGURL != nil {
+		if err := s.m.SetSearXNGURL(*req.SearXNGURL); err != nil {
+			writeErr(w, 400, err.Error())
+			return
+		}
+		changed = true
+	}
 	if req.WebSearchEnabled != nil || req.WebSearchBackend != nil || req.BraveKey != nil || req.TavilyKey != nil || req.DeepSeekSearchKey != nil || req.WebSearchProxy != nil {
 		// Fill unspecified fields from current state so a partial PUT doesn't reset them.
 		on, backend, _, _, _ := s.m.WebSearch()
@@ -5184,6 +5246,7 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 		BraveKey          string `json:"brave_search_api_key"`
 		TavilyKey         string `json:"tavily_search_api_key"`
 		DeepSeekSearchKey string `json:"deepseek_search_api_key"`
+		SearXNGURL        string `json:"searxng_base_url"`
 	}
 	// Empty body is fine — fall back entirely to the saved config below.
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
@@ -5227,7 +5290,17 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wall)
 	defer cancel()
-	results, err := actool.WebSearchProbe(ctx, cfg, probeQuery, 3)
+	var results []actool.SearchResult
+	var err error
+	if strings.TrimSpace(backend) == agent.BackendSearXNG {
+		sxURL := s.m.SearXNGURL()
+		if strings.TrimSpace(req.SearXNGURL) != "" {
+			sxURL = req.SearXNGURL
+		}
+		results, err = agent.SearXNGProbe(ctx, sxURL, proxy, probeQuery, 3)
+	} else {
+		results, err = actool.WebSearchProbe(ctx, cfg, probeQuery, 3)
+	}
 	if err != nil {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error(), "backend": backend})
 		return

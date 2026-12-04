@@ -415,6 +415,18 @@ export const settingsMessages = {
   "settings.duckDuckGo": ["DuckDuckGo（ddgs · 免费无 Key）", "DuckDuckGo (ddgs · free, no key)"],
   "settings.braveOption": ["Brave（免费版 · 需 Key）", "Brave (free tier · key required)"],
   "settings.tavilyOption": ["Tavily（需 Key）", "Tavily (key required)"],
+  "settings.searxngOption": ["SearXNG（自建 · 无 Key）", "SearXNG (self-hosted · no key)"],
+  "settings.searxngBaseUrl": ["SearXNG 根地址", "SearXNG base URL"],
+  "settings.searxngSaved": ["SearXNG 地址已保存", "SearXNG URL saved"],
+  "settings.searxngCleared": ["SearXNG 地址已清空", "SearXNG URL cleared"],
+  "settings.searxngMissingUrl": [
+    "尚未填写 SearXNG 根地址，搜索工具保持关闭。",
+    "Enter your SearXNG base URL to activate web search.",
+  ],
+  "settings.searxngHelp": [
+    "查询直接发往你自建的 SearXNG 实例（无需 API Key）。Docker 部署可用 docker-compose.searxng.yml 并填 http://searxng:8080，本机运行可填 http://127.0.0.1:8080；实例需开启 json 格式。",
+    "Queries go to your own SearXNG instance (no API key). Start it with docker-compose.searxng.yml and use http://searxng:8080 in Docker, or http://127.0.0.1:8080 locally. The instance must enable json format.",
+  ],
   "settings.deepSeekOption": ["DeepSeek（官方）", "DeepSeek (official)"],
   "settings.deepSeekSearch": ["DeepSeek 联网搜索", "DeepSeek web search"],
   "settings.deepSeekHelp": [

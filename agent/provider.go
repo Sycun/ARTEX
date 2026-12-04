@@ -91,6 +91,29 @@ type Config struct {
 	// URL cannot reach a non-public address. Nil keeps the ordinary client.
 	// A pointer keeps Config comparable for the provider cache.
 	Probe *ProbeDial
+
+	// Vertex AI fields (used when Format == FormatVertex).
+	VertexProject  string
+	VertexLocation string
+	VertexAuthMode string // "" | "adc" | "service_account"
+}
+
+// HasCredentials reports whether the Config has enough credential/location info
+// to attempt provider construction.
+func (c Config) HasCredentials() bool {
+	if c.Format == FormatOllama {
+		return true
+	}
+	if c.Format == FormatVertex {
+		if strings.TrimSpace(c.VertexProject) == "" {
+			return false
+		}
+		if strings.TrimSpace(c.VertexAuthMode) == "service_account" {
+			return strings.TrimSpace(c.APIKey) != ""
+		}
+		return true
+	}
+	return strings.TrimSpace(c.APIKey) != ""
 }
 
 // ProbeDial is the connection-test and runtime model dial policy. It is not part of a saved profile.
@@ -143,8 +166,16 @@ func normalizeOllamaBaseURL(raw string) string {
 	return b
 }
 
-// NeedsAPIKey reports whether the format requires an API key. Ollama is keyless.
-func (c Config) NeedsAPIKey() bool { return c.Format != FormatOllama }
+// NeedsAPIKey reports whether the format requires an API key. Ollama and Vertex ADC are keyless.
+func (c Config) NeedsAPIKey() bool {
+	if c.Format == FormatOllama {
+		return false
+	}
+	if c.Format == FormatVertex && strings.TrimSpace(c.VertexAuthMode) != "service_account" {
+		return false
+	}
+	return true
+}
 
 // compaction window resolution bounds (in K tokens). Below the floor the
 // threshold math (window − summary reserve − buffer) would go non-positive and
@@ -197,6 +228,14 @@ func FromEnv() (Config, bool) {
 	if geminiKey == "" {
 		geminiKey = os.Getenv("GOOGLE_API_KEY")
 	}
+	vertexProject := strings.TrimSpace(os.Getenv("VERTEX_PROJECT"))
+	if vertexProject == "" {
+		vertexProject = strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_PROJECT"))
+	}
+	vertexLocation := strings.TrimSpace(os.Getenv("VERTEX_LOCATION"))
+	if vertexLocation == "" {
+		vertexLocation = strings.TrimSpace(os.Getenv("GOOGLE_CLOUD_LOCATION"))
+	}
 
 	if prov == "" {
 		switch {
@@ -206,6 +245,8 @@ func FromEnv() (Config, bool) {
 			prov = "openai"
 		case geminiKey != "":
 			prov = "gemini"
+		case os.Getenv("VERTEX_PROJECT") != "":
+			prov = "vertex"
 		default:
 			return Config{}, false
 		}
@@ -238,6 +279,19 @@ func FromEnv() (Config, bool) {
 		if c.Model == "" {
 			c.Model = defaultGeminiModel
 		}
+	case "vertex":
+		c.Format = FormatVertex
+		c.BaseURL = NormalizeVertexBaseURL(c.BaseURL)
+		c.VertexProject = vertexProject
+		c.VertexLocation = vertexLocation
+		if c.VertexLocation == "" {
+			c.VertexLocation = defaultVertexLocation
+		}
+		c.VertexAuthMode = strings.TrimSpace(os.Getenv("VERTEX_AUTH_MODE"))
+		c.APIKey = strings.TrimSpace(os.Getenv("GOOGLE_APPLICATION_CREDENTIALS"))
+		if c.Model == "" {
+			c.Model = defaultGeminiModel
+		}
 	case "ollama":
 		c.Format = FormatOllama
 		c.BaseURL = normalizeOllamaBaseURL(c.BaseURL)
@@ -258,7 +312,7 @@ func FromEnv() (Config, bool) {
 			c.Model = "claude-opus-4-8"
 		}
 	}
-	if c.NeedsAPIKey() && c.APIKey == "" {
+	if !c.HasCredentials() {
 		return Config{}, false
 	}
 	return c, true
@@ -299,6 +353,13 @@ func ConfigFrom(provider, model, baseURL, apiKey, proxy string) Config {
 	case "gemini":
 		c.Format = FormatGemini
 		c.BaseURL = NormalizeGeminiBaseURL(c.BaseURL)
+		if c.Model == "" {
+			c.Model = defaultGeminiModel
+		}
+	case "vertex":
+		c.Format = FormatVertex
+		c.BaseURL = NormalizeVertexBaseURL(c.BaseURL)
+		c.VertexLocation = defaultVertexLocation
 		if c.Model == "" {
 			c.Model = defaultGeminiModel
 		}
@@ -344,6 +405,8 @@ func (c Config) Provider() string {
 		return "openai-responses"
 	case FormatGemini:
 		return "gemini"
+	case FormatVertex:
+		return "vertex"
 	case FormatOllama:
 		return "ollama"
 	case FormatBedrockGateway:
@@ -413,6 +476,12 @@ func (c Config) newProvider(client *http.Client, limiter *RequestLimiter) (llm.P
 	client.Transport = rateLimitedTransport{base: client.Transport, limiter: limiter}
 	if c.Format == FormatGemini {
 		return newGeminiProvider(c, client)
+	}
+	if c.Format == FormatVertex {
+		if isVertexGeminiModel(c.Model) {
+			return newGeminiProvider(c, client)
+		}
+		return newVertexOpenAIProvider(c, client)
 	}
 	// First-party Claude models opt into server-side refusal fallback (see claude_fallback.go).
 	if serverFallbackEligible(c.Format, c.Model, c.BaseURL) {

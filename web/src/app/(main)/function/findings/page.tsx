@@ -46,6 +46,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { useQueryState } from "@/hooks/use-query-state";
 import { useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
+import { findingDisplayName } from "@/lib/finding-label";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { updateQuery } from "@/lib/navigation";
 import { SEVERITY_FILTER_OPTIONS, statusMeta } from "@/lib/status";
@@ -1476,7 +1477,7 @@ export default function FindingsPage() {
         <FindingRetestDialog
           key={retestFinding.finding_id}
           findingId={retestFinding.finding_id}
-          findingName={retestFinding.name || retestFinding.vulnclass || retestFinding.summary}
+          findingName={findingDisplayName(retestFinding, "", true)}
           onStarted={(retest) => {
             const findingId = retestFinding.finding_id;
             if (!findingId || retest.conversation_id == null || !["pending", "running"].includes(retest.status)) return;
@@ -1507,7 +1508,7 @@ export default function FindingsPage() {
             <DialogDescription className="break-words">
               {ui("screen.ae2c474ad88c48")}
               {deepenFinding?.task_id} {ui("screen.a813537b558a6b")}
-              {deepenFinding?.name || deepenFinding?.vulnclass || deepenFinding?.summary}
+              {deepenFinding ? findingDisplayName(deepenFinding, "", true) : ""}
             </DialogDescription>
           </DialogHeader>
           <FieldGroup>
