@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 
 import Link from "next/link";
+import { useTranslation } from "react-i18next";
 
 import { Gate, Logout, useMe } from "@/components/enterprise/shell";
 import { Button } from "@/components/ui/button";
@@ -11,6 +12,7 @@ import { Label } from "@/components/ui/label";
 import { clearProject, ent, leaveEnterprise, projectPath, type Receipt } from "@/lib/enterprise-api";
 
 export default function EnterpriseHome() {
+  const { t } = useTranslation();
   const { me, error, reload } = useMe();
   const [code, setCode] = useState("NS-A");
   const [purpose, setPurpose] = useState("参加门户整改演示");
@@ -65,7 +67,12 @@ export default function EnterpriseHome() {
         </div>
         <Logout />
       </div>
-      {me.platform && (
+      {me.platform && me.production_oidc && (
+        <Button asChild className="self-start">
+          <Link href="/enterprise/admin">{t("enterprise.newProjectLink")}</Link>
+        </Button>
+      )}
+      {me.platform && !me.production_oidc && (
         <section className="space-y-3 rounded-xl border p-4 text-sm">
           <h2 className="font-medium">平台管理</h2>
           <p>

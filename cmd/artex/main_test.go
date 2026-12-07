@@ -44,6 +44,60 @@ func TestParseRuntimeModes(t *testing.T) {
 		{name: "bad mode", args: []string{"--mode=both"}, wantErr: "invalid --mode"},
 		{name: "bad env mode", env: map[string]string{"ARTEX_MODE": "scheduler"}, wantErr: "invalid --mode"},
 		{name: "bad concurrency", args: []string{"--worker-concurrency=0"}, wantErr: "concurrency"},
+		{
+			name: "require enterprise oidc valid",
+			args: []string{"--require-enterprise-oidc"},
+			env: map[string]string{
+				"ARTEX_ENTERPRISE":     "1",
+				"ARTEX_OIDC_ISSUER":    "https://sso.example.test",
+				"ARTEX_OIDC_CLIENT_ID": "artex-ent",
+				"ARTEX_PUBLIC_ORIGIN":  "https://artex.example.test",
+			},
+			mode: "all", zone: "default", conc: 4,
+		},
+		{
+			name: "require enterprise oidc worker skips public origin",
+			args: []string{"--require-enterprise-oidc", "--mode=worker"},
+			env: map[string]string{
+				"ARTEX_ENTERPRISE":     "1",
+				"ARTEX_OIDC_ISSUER":    "https://sso.example.test",
+				"ARTEX_OIDC_CLIENT_ID": "artex-ent",
+			},
+			mode: "worker", zone: "default", conc: 4,
+		},
+		{
+			name: "require enterprise oidc rejects missing public origin",
+			args: []string{"--require-enterprise-oidc"},
+			env: map[string]string{
+				"ARTEX_ENTERPRISE":     "1",
+				"ARTEX_OIDC_ISSUER":    "https://sso.example.test",
+				"ARTEX_OIDC_CLIENT_ID": "artex-ent",
+			},
+			wantErr: "ARTEX_PUBLIC_ORIGIN",
+		},
+		{
+			name: "require enterprise oidc rejects cleartext public origin",
+			args: []string{"--require-enterprise-oidc"},
+			env: map[string]string{
+				"ARTEX_ENTERPRISE":     "1",
+				"ARTEX_OIDC_ISSUER":    "https://sso.example.test",
+				"ARTEX_OIDC_CLIENT_ID": "artex-ent",
+				"ARTEX_PUBLIC_ORIGIN":  "http://artex.example.test",
+			},
+			wantErr: "ARTEX_PUBLIC_ORIGIN",
+		},
+		{
+			name: "require enterprise oidc rejects demo idp",
+			args: []string{"--require-enterprise-oidc"},
+			env: map[string]string{
+				"ARTEX_ENTERPRISE":     "1",
+				"ARTEX_DEMO_IDP":       "1",
+				"ARTEX_OIDC_ISSUER":    "https://sso.example.test",
+				"ARTEX_OIDC_CLIENT_ID": "artex-ent",
+				"ARTEX_PUBLIC_ORIGIN":  "https://artex.example.test",
+			},
+			wantErr: "--require-enterprise-oidc",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -69,5 +123,19 @@ func TestParseRuntimeModes(t *testing.T) {
 				t.Fatalf("generated worker id %q does not start with %s-", cfg.WorkerID, host)
 			}
 		})
+	}
+}
+
+func TestBootstrapAdminCLIValidation(t *testing.T) {
+	t.Setenv("ARTEX_ENTERPRISE", "1")
+	t.Setenv("ARTEX_DEMO_IDP", "0")
+	t.Setenv("ARTEX_OIDC_ISSUER", "https://sso.example.test")
+	t.Setenv("ARTEX_OIDC_CLIENT_ID", "artex-ent")
+
+	if code := runBootstrapAdmin([]string{"-subject", "demo-admin", "-name", "管理员"}); code != 2 {
+		t.Fatalf("demo subject exit code=%d, want 2", code)
+	}
+	if code := runBootstrapAdmin([]string{"-replace-issuer", "https://old.example.test", "-subject", "emp-1", "-name", "管理员"}); code != 2 {
+		t.Fatalf("partial replace flags exit code=%d, want 2", code)
 	}
 }

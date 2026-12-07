@@ -25,8 +25,13 @@ export function Gate({ me }: { me: Me }) {
       <section className="mx-auto max-w-lg space-y-4 p-8">
         <h1 className="text-xl font-semibold">企业账号已登录，目录身份尚未核验</h1>
         <p className="text-sm text-muted-foreground">
-          还不能进入项目，也没有「请求加入」。请平台管理员核对身份源。核对通过前，不能把这个人加入项目。
+          还不能进入项目，也没有「请求加入」。请平台管理员在企业目录中核对身份源并完成实名核验。核对通过前，不能将该账号加入项目。
         </p>
+        {me.oidc_subject && (
+          <p className="rounded-lg border bg-muted/40 px-3 py-2 text-xs break-all">
+            当前 OIDC Subject：<code className="font-mono">{me.oidc_subject}</code>
+          </p>
+        )}
         <Logout />
       </section>
     );
@@ -35,7 +40,7 @@ export function Gate({ me }: { me: Me }) {
     <section className="mx-auto max-w-lg space-y-4 p-8">
       <h1 className="text-xl font-semibold">账号已停用</h1>
       <p className="text-sm text-muted-foreground">
-        请由企业目录恢复账号。页面上的联系人是平台管理员{me.contact_name}。停用期间不能进入项目，也没有「请求加入」。
+        请联系平台管理员{me.contact_name}核对企业目录，恢复账号后可重新登录。
       </p>
       <Logout />
     </section>

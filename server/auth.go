@@ -243,7 +243,7 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 				}
 				if actor.Gate() != "ready" && !enterpriseLimited(r) {
 					if actor.Gate() == "disabled" {
-						writeProductError(w, 403, "account_disabled", "账号已停用。请由企业目录恢复账号。页面上的联系人是平台管理员林衡。", nil)
+						writeProductError(w, 403, "account_disabled", "账号已停用，请联系平台管理员核对企业目录。", nil)
 					} else {
 						writeProductError(w, 403, "pending_bind", "目录身份尚未核验，还不能进入项目。", nil)
 					}

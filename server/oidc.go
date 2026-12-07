@@ -71,6 +71,30 @@ func newStandardOIDC(issuer, clientID, clientSecret string) (*standardOIDC, erro
 
 func (p *standardOIDC) Issuer() string { return p.issuer }
 
+// ValidateBootstrapIdentity applies the same provider and subject checks as login
+// before an offline deployment consumes the one-time administrator grant.
+func ValidateBootstrapIdentity(issuer, clientID, subject string) error {
+	if _, err := newStandardOIDC(issuer, clientID, ""); err != nil {
+		return err
+	}
+	if !productionSubjectAllowed(subject) {
+		return errors.New("请指定正式企业 OIDC subject")
+	}
+	return nil
+}
+
+func productionSubjectAllowed(subject string) bool {
+	if strings.TrimSpace(subject) == "" {
+		return false
+	}
+	for _, account := range demoAccounts() {
+		if subject == account.Sub {
+			return false
+		}
+	}
+	return true
+}
+
 func oidcEndpoint(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" || u.User != nil || strings.Contains(raw, "#") {

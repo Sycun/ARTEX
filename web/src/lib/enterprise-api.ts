@@ -82,7 +82,19 @@ export function originalDownloadPath(id: string) {
   return `/api/enterprise/originals/${encodeURIComponent(id)}`;
 }
 
+export type DirectoryAccount = {
+  id: string;
+  name: string;
+  subject: string;
+  directory_status: "pending_bind" | "verified" | "disabled";
+  employment: "active" | "inactive";
+  gate: "ready" | "pending_bind" | "disabled";
+  last_sso_at?: string;
+};
+
 export type Me = {
+  production_oidc?: boolean;
+  oidc_subject?: string;
   gate: "ready" | "pending_bind" | "disabled";
   name: string;
   user_id: string;

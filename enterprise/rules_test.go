@@ -212,13 +212,21 @@ func TestOriginalApprovalAndRevocation(t *testing.T) {
 }
 
 func testService(t *testing.T) *Service {
+	svc := emptyTestService(t)
+	if err := svc.Seed(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return svc
+}
+
+func emptyTestService(t *testing.T) *Service {
 	t.Helper()
-	dsn := "postgres://artex@127.0.0.1:55432/artex_enterprise_test?sslmode=disable"
+	dsn := os.Getenv("ARTEX_ENT_PG_DSN")
+	if dsn == "" {
+		dsn = "postgres://artex@127.0.0.1:55432/artex_enterprise_test?sslmode=disable"
+	}
 	store, err := db.Open(dsn)
 	if err != nil {
-		if strings.Contains(err.Error(), "connection refused") || strings.Contains(err.Error(), "failed to connect") {
-			t.Skipf("postgres unavailable: %v", err)
-		}
 		t.Fatalf("open test database: %v", err)
 	}
 	t.Cleanup(func() { store.Close() })
@@ -247,9 +255,6 @@ func testService(t *testing.T) *Service {
 		         ent_notifications, ent_sessions, ent_identities, ent_projects, ent_init_grants, ent_users,
 		         findings
 		RESTART IDENTITY CASCADE`); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.Seed(ctx); err != nil {
 		t.Fatal(err)
 	}
 	return svc

@@ -3,11 +3,13 @@ package storage
 import (
 	"bytes"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestS3PutUsesSingleRequestBelowThreshold(t *testing.T) {
@@ -37,6 +39,7 @@ func TestS3PutMultipartAndAbort(t *testing.T) {
 	var mu sync.Mutex
 	var log []string
 	failPart := true
+	completion := `<CompleteMultipartUploadResult><ETag>"final"</ETag></CompleteMultipartUploadResult>`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		log = append(log, r.Method+" "+r.URL.RawQuery)
@@ -53,7 +56,7 @@ func TestS3PutMultipartAndAbort(t *testing.T) {
 		case r.Method == http.MethodDelete && r.URL.Query().Get("uploadId") == "up-1":
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodPost && r.URL.Query().Get("uploadId") == "up-1":
-			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(completion))
 		default:
 			w.WriteHeader(http.StatusBadRequest)
 		}
@@ -80,6 +83,13 @@ func TestS3PutMultipartAndAbort(t *testing.T) {
 	}
 	if containsRequest(log, "DELETE") {
 		t.Fatalf("successful upload aborted: %v", log)
+	}
+	for _, response := range []string{`<Error><Code>InternalError</Code></Error>`, "", "<broken", "<CompleteMultipartUploadResult/>"} {
+		completion = response
+		log = nil
+		if err := store.Put(context.Background(), "big.bin", bytes.Repeat([]byte("b"), 20)); err == nil || !containsRequest(log, "DELETE uploadId=up-1") {
+			t.Fatalf("completion %q: err=%v requests=%v", response, err, log)
+		}
 	}
 }
 
@@ -133,6 +143,10 @@ func TestS3PutReaderMultipartSinglePass(t *testing.T) {
 		if r.Method == http.MethodPut {
 			w.Header().Set("ETag", `"etag"`)
 		}
+		if r.Method == http.MethodPost && r.URL.Query().Has("uploadId") {
+			_, _ = w.Write([]byte(`<CompleteMultipartUploadResult><ETag>"final"</ETag></CompleteMultipartUploadResult>`))
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
@@ -146,6 +160,34 @@ func TestS3PutReaderMultipartSinglePass(t *testing.T) {
 	}
 	if src.bytesRead != int64(len(payload)) {
 		t.Fatalf("expected single read pass of %d bytes, got %d", len(payload), src.bytesRead)
+	}
+}
+
+func TestS3OpenStreamIdleTimeout(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("head"))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	store := testS3(t, srv.URL)
+	store.streamIdleTimeout = 40 * time.Millisecond
+	rc, err := store.Open(context.Background(), "cold.tar.zst")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close()
+	if _, err := io.ReadAll(rc); err == nil || !strings.Contains(err.Error(), "stream stalled") {
+		t.Fatalf("expected stream stalled error, got %v", err)
 	}
 }
 

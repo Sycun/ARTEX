@@ -93,8 +93,39 @@ export ARTEX_S3_REGION="us-east-1"
 export ARTEX_S3_ACCESS_KEY="your-access-key"
 export ARTEX_S3_SECRET_KEY="your-secret-key"
 
-./artex --mode=all --addr=:8787
+./artex --require-enterprise-oidc --mode=all --addr=:8787
 ```
+
+#### 正式 OIDC 首装、员工目录核验与项目开通
+
+在部署主机上使用与服务相同的数据库、`ARTEX_ENTERPRISE=1`、`ARTEX_OIDC_ISSUER` 和 `ARTEX_OIDC_CLIENT_ID`。请从身份提供方核对首位管理员的准确 subject，运行一次初始化命令。
+
+```bash
+./artex bootstrap-admin -subject "$ADMIN_OIDC_SUBJECT" -name "$ADMIN_DISPLAY_NAME"
+```
+
+首次 SSO 前，部署方可以更正写错的身份或姓名。将 `ARTEX_OIDC_ISSUER` 配置为目标 issuer，传入原绑定和目标 subject/实名（仅更正姓名时 `-replace-issuer` 与 `-replace-subject` 填当前预置值即可）。重复执行同一次更正只产生一条审计记录。管理员已成功登录、已停用或已撤权时，更正会失败。
+
+```bash
+./artex bootstrap-admin -replace-issuer "$OLD_ISSUER" -replace-subject "$OLD_SUBJECT" \
+  -subject "$ADMIN_OIDC_SUBJECT" -name "$ADMIN_DISPLAY_NAME"
+```
+
+管理员使用预置身份完成 SSO 后，进入「平台管理」：
+- **创建项目**：空库的第一个项目可填写管理员本人的姓名和 subject（单人即可跑通开通），也可指定其他已通过企业 SSO 登录的员工；第二个项目起须指定已完成 SSO 的非平台管理员作为负责人。
+- **员工目录核验与在职管理**：普通员工首次完成企业 SSO 后会处于待核验状态（页面显示其准确 OIDC Subject）；平台管理员在「平台管理 → 企业目录核验与在职状态」核对并录入员工实名后，员工重新登录即可提交项目加入回执或由项目负责人直接添加；员工离职停用与恢复在职同样在此完成并全量记入审计（停用时自动触发受限原件撤权）。
+
+#### 企业版 Docker 镜像与升级
+
+使用仓库根目录的 `.env` 保存以下设置（或直接交互运行 `./install.sh` 自动引导填写），同时按上文配置 HTTPS `ARTEX_PUBLIC_ORIGIN`、OIDC 和 `POSTGRES_PASSWORD`。镜像仓库和 64 位十六进制摘要取自组织已验证的企业版 Release（`IMAGE_DIGEST.txt` 或 Release 说明中的 `sha256:` 后 64 位十六进制）。
+
+```dotenv
+ARTEX_ENTERPRISE=1
+ARTEX_ENTERPRISE_REPOSITORY=<企业镜像仓库/镜像名>
+ARTEX_ENTERPRISE_DIGEST=<企业镜像发布摘要>
+```
+
+默认入口直接读取 `docker-compose.yml`（如需显式运行社区单机版，须单独指定 `COMPOSE_FILE=docker-compose.community.yml` 或在 `./install.sh` 菜单显式选择第 3 项）。GHCR 配置与双文件叠加配置同样强制校验镜像摘要、入口参数与 HTTPS OIDC 配置。升级时运行 `./update.sh`：脚本会先通过规范化 JSON 校验 Compose 配置，并在重建容器前自动检测并从旧版容器可写层导出未挂载的 `/app/jwt.key`、`/app/secret.key` 与 `/app/restricted`（若存在且导出失败则中止重建，防止静态加密密钥与本地冷归档丢失）。容器内执行管理员初始化可用 `docker compose exec artex /app/artex bootstrap-admin -subject "$ADMIN_OIDC_SUBJECT" -name "$ADMIN_DISPLAY_NAME"`。发布验收时，使用管理员登录检查版本与提交号，并确认 `/api/enterprise/status` 返回 `enterprise=true`、`idp=oidc`。
 
 ### 模式 3：分布式多节点部署（多副本 API + 多网段 Worker）
 所有节点共享同一套 PostgreSQL 16 与 S3/MinIO：
@@ -265,3 +296,9 @@ go test ./cmd/artex/... ./storage/... ./notify/... ./traffic/...
 # 全量集成测试（需提供本地 PostgreSQL 16 测试实例）
 ARTEX_PG_DSN="postgres://artex:password@127.0.0.1:5432/artex_test?sslmode=disable" go test ./...
 ```
+
+### 双源融合回归
+
+企业 PR 工作流使用独立的 PostgreSQL 16。数据库测试设置 `ARTEX_ENT_PG_DSN` 和 `ARTEX_PG_DSN` 指向一次性测试库，测试会清理该库中的测试数据。工作流执行 Go race 检查、正式 OIDC 和演示登录回归、原件撤权、归档失败重试、Compose 配置校验与前端类型检查。
+
+归档前释放沙箱挂载的顺序参考 [BaaRai #1034](https://github.com/BaaRai/ARTEX/pull/1034)。企业版会在清理热数据前流式回读归档对象，校验大小和 SHA-256，远端对象存储因此增加一次读取。升级脚本更新后重新执行的处理参考 [RuoJi dd57f6b1](https://github.com/RuoJi6/ARTEX/commit/dd57f6b18a60b3831315a3395f51abc179706c7d)。

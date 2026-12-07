@@ -55,6 +55,20 @@ func (s *Service) Entry(ctx context.Context, a Actor) (Entry, error) {
 			lead = append(lead, project)
 		}
 	}
+	if a.Platform() {
+		if len(work) == 1 {
+			if err := s.rememberProject(ctx, a.SessionID, work[0].ID); err != nil {
+				return Entry{}, err
+			}
+		}
+		out.Post = "admin"
+		out.PostLabel = "平台管理员"
+		if len(me.Projects) == 0 {
+			out.Kind = "admin"
+			out.Href = "/enterprise/admin"
+		}
+		return out, nil
+	}
 	switch {
 	case len(work) == 1:
 		if err := s.rememberProject(ctx, a.SessionID, work[0].ID); err != nil {
@@ -90,11 +104,6 @@ func (s *Service) Entry(ctx context.Context, a Actor) (Entry, error) {
 			out.ProjectID = ""
 			out.ProjectName = ""
 		}
-	case a.Platform():
-		out.Kind = "admin"
-		out.Href = "/enterprise/admin"
-		out.Post = "admin"
-		out.PostLabel = "平台管理员"
 	}
 	return out, nil
 }

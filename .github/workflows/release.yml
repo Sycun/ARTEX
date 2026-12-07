@@ -137,11 +137,15 @@ jobs:
           path: dist
       - name: Generate checksums
         working-directory: dist
+        env:
+          IMAGE_REPO: ${{ vars.ARTEX_DOCKER_IMAGE }}
+          IMAGE_DIGEST: ${{ needs.docker-publish.outputs.digest }}
         run: |
           version="${RELEASE_TAG#v}"
           for target in linux-amd64 linux-arm64 darwin-amd64 darwin-arm64 windows-amd64; do
             test -s "artex-${version}-${target}.zip"
           done
+          printf 'ARTEX_ENTERPRISE_REPOSITORY=%s\nARTEX_ENTERPRISE_DIGEST=%s\n' "$IMAGE_REPO" "$IMAGE_DIGEST" > IMAGE_DIGEST.txt
           sha256sum *.zip > SHA256SUMS
           sha256sum --check SHA256SUMS
       - name: Replace release only when the tag moved to a new commit
@@ -172,12 +176,15 @@ jobs:
           files: |
             dist/*.zip
             dist/SHA256SUMS
+            dist/IMAGE_DIGEST.txt
           generate_release_notes: true
           body: |
-            Docker Hub 镜像：`${{ vars.ARTEX_DOCKER_IMAGE }}:${{ needs.prepare.outputs.tag }}`，同时提供 `latest`。
-            支持 Linux AMD64 / ARM64，Docker 会自动选择宿主机架构。
-            程序包提供 Linux、macOS 的 AMD64 / ARM64 及 Windows AMD64，并附 SHA256SUMS。
-            部署和在线更新说明见本仓库 README。
+            企业版固定镜像配置（写入 `.env`）：
+            - `ARTEX_ENTERPRISE_REPOSITORY=${{ vars.ARTEX_DOCKER_IMAGE }}`
+            - `ARTEX_ENTERPRISE_DIGEST=${{ needs.docker-publish.outputs.digest }}`
+            - 完整引用：`${{ vars.ARTEX_DOCKER_IMAGE }}@sha256:${{ needs.docker-publish.outputs.digest }}`（同时发布版本标签 `${{ needs.prepare.outputs.tag }}` 与 `latest`，支持 Linux AMD64 / ARM64）。
+            程序包提供 Linux、macOS 的 AMD64 / ARM64 及 Windows AMD64，并附 `SHA256SUMS` 与 `IMAGE_DIGEST.txt`。
+            企业版首装、正式 OIDC 开通与升级说明见 `README.enterprise.md`。
       - name: Publish complete release
         run: gh release edit "$RELEASE_TAG" --draft=false --latest
 
@@ -275,6 +282,8 @@ jobs:
   docker-publish:
     needs: [prepare, docker]
     runs-on: ubuntu-24.04
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
     steps:
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -282,6 +291,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Publish multi-platform image
+        id: publish
         env:
           IMAGE: ${{ vars.ARTEX_DOCKER_IMAGE }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
@@ -291,3 +301,6 @@ jobs:
             "$IMAGE:$RELEASE_TAG-amd64" "$IMAGE:$RELEASE_TAG-arm64"
           docker buildx imagetools inspect "$IMAGE:$RELEASE_TAG" --raw > /tmp/artex-manifest.json
           jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | index("amd64") != null and index("arm64") != null' /tmp/artex-manifest.json
+          digest="$(sha256sum /tmp/artex-manifest.json | awk '{print $1}')"
+          test "${#digest}" -eq 64
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"

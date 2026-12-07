@@ -1,11 +1,15 @@
 package server
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	pgdb "github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/storage"
@@ -27,13 +31,45 @@ func (s *Server) archiveStoreFor(job *pgdb.TaskArchive) (storage.StreamBlobStore
 	return s.ent.BlobStore(), nil
 }
 
-func (s *Server) putTaskArchiveBlob(job *pgdb.TaskArchive, path string) error {
+func (s *Server) putTaskArchiveBlob(job *pgdb.TaskArchive, path string, size int64, checksum string) error {
 	file, err := os.Open(path)
 	if err != nil {
 		return err
 	}
-	putErr := s.ent.BlobStore().PutReader(s.ctx, taskArchiveBlobKey(job), file)
-	return errors.Join(putErr, file.Close())
+	store, key := s.ent.BlobStore(), taskArchiveBlobKey(job)
+	if err := errors.Join(store.PutReader(s.ctx, key, file), file.Close()); err != nil {
+		return err
+	}
+	// Verify the persisted bytes before the caller commits deletion of hot data.
+	verifyErr := func() error {
+		body, err := store.Open(s.ctx, key)
+		if err != nil {
+			return err
+		}
+		digest := sha256.New()
+		n, err := io.Copy(digest, io.LimitReader(body, size+1))
+		if err := errors.Join(err, body.Close()); err != nil {
+			return err
+		}
+		if n != size || hex.EncodeToString(digest.Sum(nil)) != checksum {
+			return fmt.Errorf("归档对象 %s 写入后校验失败", key)
+		}
+		return nil
+	}()
+	if verifyErr != nil {
+		s.cleanupTaskArchiveBlob(key)
+		return verifyErr
+	}
+	return nil
+}
+
+func (s *Server) cleanupTaskArchiveBlob(key string) {
+	if s == nil || s.ent == nil || key == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 30*time.Second)
+	defer cancel()
+	_ = s.ent.BlobStore().Delete(ctx, key)
 }
 
 func (s *Server) extractTaskArchive(job *pgdb.TaskArchive, store storage.StreamBlobStore, dir string) (err error) {

@@ -13,11 +13,7 @@ import (
 
 func TestProjectQuotaLimits(t *testing.T) {
 	svc := testService(t)
-	store, err := db.Open("postgres://artex@127.0.0.1:55432/artex_enterprise_test?sslmode=disable")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { store.Close() })
+	store := &db.DB{DB: svc.DB}
 	if err := store.EnsureLLMUsageTable(); err != nil {
 		t.Fatal(err)
 	}

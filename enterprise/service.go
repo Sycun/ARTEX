@@ -235,46 +235,84 @@ func (s *Service) userByID(ctx context.Context, id string) (User, error) {
 
 // BindLogin 按约定 A 把 OIDC sub 收成一个内部用户。无法匹配时保持待绑定，停用账号不另开在职身份。
 func (s *Service) BindLogin(ctx context.Context, issuer, subject string) (User, error) {
-	var userID string
-	err := s.DB.QueryRowContext(ctx, `SELECT user_id FROM ent_identities WHERE issuer=$1 AND subject=$2`, issuer, subject).Scan(&userID)
-	if err == nil {
-		return s.userByID(ctx, userID)
+	var user User
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var err error
+		user, err = bindIdentity(ctx, tx, issuer, subject)
+		return err
+	})
+	return user, err
+}
+
+// Legacy directory rows identify people by subject alone. Serialize first-time
+// bindings for that subject, including across issuers, with the bootstrap grant.
+func bindIdentity(ctx context.Context, tx *sql.Tx, issuer, subject string) (User, error) {
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,0))`, subject); err != nil {
+		return User{}, err
 	}
+	u, err := scanUser(tx.QueryRowContext(ctx, `SELECT `+userCols+` FROM ent_users
+		WHERE id=(SELECT user_id FROM ent_identities WHERE issuer=$1 AND subject=$2)`, issuer, subject))
 	if !errors.Is(err, sql.ErrNoRows) {
-		return User{}, err
+		return u, err
 	}
-	var u User
-	u, err = scanUser(s.DB.QueryRowContext(ctx, `SELECT `+userCols+` FROM ent_users WHERE external_id=$1`, subject))
+	u, err = scanUser(tx.QueryRowContext(ctx, `SELECT `+userCols+` FROM ent_users u WHERE external_id=$1
+		AND NOT EXISTS (SELECT 1 FROM ent_init_grants g WHERE g.id='oidc-bootstrap' AND g.grantee_id=u.id)`, subject))
 	if errors.Is(err, sql.ErrNoRows) {
-		u = User{
-			ID:              uuid.NewString(),
-			Name:            "未核验用户",
-			DirectoryStatus: "pending_bind",
-			Employment:      "inactive",
-		}
-		if _, err := s.DB.ExecContext(ctx, `
-			INSERT INTO ent_users (id, display_name, directory_status, employment, platform_role)
-			VALUES ($1,$2,'pending_bind','inactive','')`, u.ID, u.Name); err != nil {
-			return User{}, err
-		}
-	} else if err != nil {
+		u, err = scanUser(tx.QueryRowContext(ctx, `INSERT INTO ent_users (id,display_name,directory_status,employment)
+			VALUES ($1,'未核验用户','pending_bind','inactive') RETURNING `+userCols, newID()))
+	}
+	if err != nil {
 		return User{}, err
 	}
-	if _, err := s.DB.ExecContext(ctx, `
-		INSERT INTO ent_identities (id, user_id, issuer, subject)
-		VALUES ($1,$2,$3,$4)
-		ON CONFLICT (issuer, subject) DO NOTHING`, uuid.NewString(), u.ID, issuer, subject); err != nil {
-		return User{}, err
-	}
-	return s.userByID(ctx, u.ID)
+	_, err = tx.ExecContext(ctx, `INSERT INTO ent_identities (id,user_id,issuer,subject) VALUES ($1,$2,$3,$4)`,
+		newID(), u.ID, issuer, subject)
+	return u, err
 }
 
 func (s *Service) StartSession(ctx context.Context, userID string) (string, time.Time, error) {
+	return s.startSession(ctx, s.DB, userID)
+}
+
+// StartSSOSession records a verified login and its first-use marker together.
+// The table lock permits concurrent logins and orders them against offline correction.
+func (s *Service) StartSSOSession(ctx context.Context, issuer, subject string) (User, string, time.Time, error) {
+	var user User
+	var id string
+	var expires time.Time
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `LOCK TABLE ent_init_grants IN ROW EXCLUSIVE MODE`); err != nil {
+			return err
+		}
+		var err error
+		user, err = bindIdentity(ctx, tx, issuer, subject)
+		if err != nil {
+			return err
+		}
+		id, expires, err = s.startSession(ctx, tx, user.ID)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE ent_identities SET last_sso_at=clock_timestamp()
+			WHERE issuer=$1 AND subject=$2 AND user_id=$3`, issuer, subject, user.ID); err != nil {
+			return err
+		}
+		if user.Platform() && user.Gate() == "ready" {
+			_, err = tx.ExecContext(ctx, `UPDATE ent_init_grants SET first_sso_at=clock_timestamp()
+				WHERE id='oidc-bootstrap' AND status='approved' AND grantee_id=$1 AND first_sso_at IS NULL`, user.ID)
+		}
+		return err
+	})
+	return user, id, expires, err
+}
+
+func (s *Service) startSession(ctx context.Context, writer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, userID string) (string, time.Time, error) {
 	id := uuid.NewString()
 	now := s.now()
 	abs := now.Add(AbsoluteTimeout)
 	idle := now.Add(IdleTimeout)
-	_, err := s.DB.ExecContext(ctx, `
+	_, err := writer.ExecContext(ctx, `
 		INSERT INTO ent_sessions (id, user_id, created_at, last_seen, absolute_expires, idle_expires)
 		VALUES ($1,$2,$3,$3,$4,$5)`, id, userID, now, abs, idle)
 	return id, abs, err
@@ -346,15 +384,26 @@ type Receipt struct {
 }
 
 type Me struct {
-	Gate        string         `json:"gate"`
-	Name        string         `json:"name"`
-	UserID      string         `json:"user_id"`
-	Platform    bool           `json:"platform"`
-	Projects    []ProjectBrief `json:"projects"`
-	Receipts    []Receipt      `json:"receipts"`
-	InitGrant   string         `json:"init_grant,omitempty"`
-	GrantReady  bool           `json:"grant_ready"`
-	ContactName string         `json:"contact_name"`
+	ProductionOIDC bool           `json:"production_oidc,omitempty"`
+	OIDCSubject    string         `json:"oidc_subject,omitempty"`
+	Gate           string         `json:"gate"`
+	Name           string         `json:"name"`
+	UserID         string         `json:"user_id"`
+	Platform       bool           `json:"platform"`
+	Projects       []ProjectBrief `json:"projects"`
+	Receipts       []Receipt      `json:"receipts"`
+	InitGrant      string         `json:"init_grant,omitempty"`
+	GrantReady     bool           `json:"grant_ready"`
+	ContactName    string         `json:"contact_name"`
+}
+
+func (s *Service) IdentitySubject(ctx context.Context, userID, issuer string) string {
+	if userID == "" || issuer == "" {
+		return ""
+	}
+	var subject string
+	_ = s.DB.QueryRowContext(ctx, `SELECT subject FROM ent_identities WHERE user_id=$1 AND issuer=$2 ORDER BY created_at LIMIT 1`, userID, issuer).Scan(&subject)
+	return subject
 }
 
 func (s *Service) Me(ctx context.Context, a Actor) (Me, error) {

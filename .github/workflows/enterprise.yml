@@ -1,0 +1,56 @@
+name: Enterprise regression
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  enterprise:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: artex
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: enterprise_test
+        ports:
+          - 5432:5432
+        options: --health-cmd "pg_isready -U artex" --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      ARTEX_ENT_PG_DSN: postgres://artex:ci@127.0.0.1:5432/enterprise_test?sslmode=disable
+      ARTEX_PG_DSN: postgres://artex:ci@127.0.0.1:5432/enterprise_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Go vet
+        run: go vet ./...
+      - name: CLI, storage, access control and onboarding
+        run: go test -count=1 -race -p 1 ./cmd/artex ./storage ./enterprise
+      - name: Enterprise HTTP, OIDC, archive and retention
+        shell: bash
+        run: |
+          set -eo pipefail
+          go test -json -race -count=1 -p 1 ./server ./db -run '^(TestEnterprise(HTTPFlow|OriginalHTTP|StandardOIDCStateAndSession|OIDCFirstProject|NotificationDelivery|ColdArchiveStorage|ArchiveFailurePreservesTask)|TestMonthlyPartitions|TestTaskArchivePackageFilesRoundTrip|TestRecoverInterruptedArchiveRequiresManualRetry)$' > "$RUNNER_TEMP/enterprise.jsonl" || { cat "$RUNNER_TEMP/enterprise.jsonl"; exit 1; }
+          jq -se '([.[] | select(.Action == "skip")] | length == 0) and ([.[] | select(.Action == "pass" and .Test != null) | .Test | select(contains("/") | not)] | unique | length == 10)' "$RUNNER_TEMP/enterprise.jsonl"
+      - name: Validate default install and upgrade Compose configurations
+        run: bash scripts/test-enterprise-compose.sh
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npx --no-install tsc --noEmit
+      - run: npm run test:i18n
+      - run: npm run build:static

@@ -91,15 +91,21 @@ func TestEnterpriseOriginalHTTP(t *testing.T) {
 
 func newEnterpriseHTTPTestServer(t *testing.T) *Server {
 	t.Helper()
+	s := newEmptyEnterpriseHTTPTestServer(t)
+	if err := s.ent.Seed(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func newEmptyEnterpriseHTTPTestServer(t *testing.T) *Server {
+	t.Helper()
 	dsn := os.Getenv("ARTEX_ENT_PG_DSN")
 	if dsn == "" {
 		dsn = "postgres://artex@127.0.0.1:55432/artex_enterprise_http?sslmode=disable"
 	}
 	store, err := db.Open(dsn)
 	if err != nil {
-		if os.Getenv("ARTEX_ENT_PG_DSN") == "" {
-			t.Skipf("enterprise test postgres unavailable (%v)", err)
-		}
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
@@ -121,9 +127,6 @@ func newEnterpriseHTTPTestServer(t *testing.T) *Server {
 	}
 	svc, err := enterprise.New(store.DB, t.TempDir())
 	if err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.Seed(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	return &Server{

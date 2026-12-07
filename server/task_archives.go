@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	pgdb "github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -92,18 +94,7 @@ func (s *Server) runOneTaskArchiveJob() error {
 	if err != nil || job == nil {
 		return err
 	}
-	var runErr error
-	switch job.State {
-	case pgdb.Archiving:
-		runErr = s.archiveTask(job)
-	case pgdb.Restoring:
-		runErr = s.restoreTaskArchive(job)
-	case pgdb.Deleting:
-		runErr = s.deleteTaskArchive(job)
-	default:
-		runErr = fmt.Errorf("unknown claimed archive state %q", job.State)
-	}
-	if runErr != nil {
+	if runErr := s.runClaimedTaskArchiveJob(job); runErr != nil {
 		if failErr := s.m.pg.FailTaskArchiveJob(job.ID, job.State, runErr); failErr != nil {
 			return errors.Join(runErr, failErr)
 		}
@@ -114,13 +105,29 @@ func (s *Server) runOneTaskArchiveJob() error {
 	return nil
 }
 
+func (s *Server) runClaimedTaskArchiveJob(job *pgdb.TaskArchive) (runErr error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("[task-archive] archive job %d (%s) panicked: %v\n%s", job.ID, job.State, r, debug.Stack())
+			runErr = fmt.Errorf("archive worker panic: %v", r)
+		}
+	}()
+	switch job.State {
+	case pgdb.Archiving:
+		return s.archiveTask(job)
+	case pgdb.Restoring:
+		return s.restoreTaskArchive(job)
+	case pgdb.Deleting:
+		return s.deleteTaskArchive(job)
+	default:
+		return fmt.Errorf("unknown claimed archive state %q", job.State)
+	}
+}
+
 func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	taskID := strconv.FormatInt(job.TaskID, 10)
 	if !s.beginTaskDelete(taskID) {
 		return errors.New("任务正在进行其他归档或删除操作")
-	}
-	if err := s.bindExecutionControl(ControlTaskCancel, taskID); err != nil {
-		return err
 	}
 	committed := false
 	defer func() {
@@ -128,6 +135,9 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 			s.abortTaskDelete(taskID)
 		}
 	}()
+	if err := s.bindExecutionControl(ControlTaskCancel, taskID); err != nil {
+		return err
+	}
 	s.cancelTaskChat(taskID, agent.AbortTaskDeleted)
 	drainCtx, cancel := context.WithTimeout(s.ctx, taskDeleteDrainTimeout)
 	defer cancel()
@@ -143,6 +153,9 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	}
 	if task == nil {
 		return pgdb.ErrTaskArchiveNotFound
+	}
+	if err := s.releaseArchiveSandbox(taskID); err != nil {
+		return err
 	}
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "stage_files", 10)
 	fileStage, err := stageTaskArchiveFiles(s.m.dir, job.ID, taskID, task.ExplorationID)
@@ -209,9 +222,14 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 		}
 	}()
 	if s.ent != nil {
-		if err := s.putTaskArchiveBlob(job, packagePath); err != nil {
+		if err := s.putTaskArchiveBlob(job, packagePath, compressedSize, checksum); err != nil {
 			return err
 		}
+		defer func() {
+			if !committed {
+				s.cleanupTaskArchiveBlob(archivePath)
+			}
+		}()
 	}
 	var trafficStage *traffic.HostDeleteStage
 	if s.m.traffic != nil && len(snapshot.ExclusiveHosts) > 0 {
@@ -270,6 +288,9 @@ func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {
 		s.loadRestoredTask(job.TaskID)
 		return nil
 	}
+	if err := s.releaseArchiveSandbox(strconv.FormatInt(job.TaskID, 10)); err != nil {
+		return err
+	}
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "verify_package", 10)
 	restoreParent := filepath.Join(taskArchiveRoot(s.m.dir), ".restore")
 	if err := os.MkdirAll(restoreParent, archiveDirMode); err != nil {
@@ -301,6 +322,29 @@ func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {
 	return s.evidenceStore().WithInstalledSnapshots(s.ctx, evidenceSnapshots, filepath.Join(extracted, "evidence"), func() error {
 		return s.restoreTaskArchivePayload(job, &snapshot, extracted)
 	})
+}
+
+// Release workspace mounts before staging or replacing their directories.
+func (s *Server) releaseArchiveSandbox(taskID string) error {
+	if s.sandboxMode != sandbox.ModeRequired {
+		return nil
+	}
+	if s.sandboxClient == nil {
+		return sandbox.ErrRunnerUnavailable
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Minute)
+	defer cancel()
+	result, err := s.sandboxClient.Delete(ctx, taskID)
+	if errors.Is(err, sandbox.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("释放任务 %s 的沙箱失败: %w", taskID, err)
+	}
+	if !result.Deleted {
+		return fmt.Errorf("任务 %s 的沙箱未确认释放", taskID)
+	}
+	return nil
 }
 
 func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb.TaskArchiveSnapshot, extracted string) (runErr error) {

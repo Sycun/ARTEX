@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -97,6 +98,7 @@ func parseRuntimeConfig(fs *flag.FlagSet, args []string, getenv func(string) str
 	dataDir := fs.String("data", filepath.Join(config.BaseDir(), "data"), "data directory (default: data/ next to the executable)")
 	proxy := fs.String("proxy", "127.0.0.1:8788", "traffic recording proxy address (empty to disable)")
 	mode := fs.String("mode", "all", "process role: all, api, or worker")
+	requireOIDC := fs.Bool("require-enterprise-oidc", false, "require enterprise mode with a production OIDC provider")
 	workerID := fs.String("worker-id", "", "worker identity (default: hostname plus a short suffix)")
 	workerZone := fs.String("worker-zone", "default", "execution zone this worker claims")
 	workerConcurrency := fs.Int("worker-concurrency", 4, "maximum jobs claimed at once")
@@ -168,6 +170,18 @@ func parseRuntimeConfig(fs *flag.FlagSet, args []string, getenv func(string) str
 	default:
 		return runtimeConfig{}, fmt.Errorf("invalid --mode %q (want all, api, or worker)", cfg.Mode)
 	}
+	if *requireOIDC {
+		issuer := strings.TrimSpace(getenv("ARTEX_OIDC_ISSUER"))
+		clientID := strings.TrimSpace(getenv("ARTEX_OIDC_CLIENT_ID"))
+		demo := strings.TrimSpace(getenv("ARTEX_DEMO_IDP"))
+		if getenv("ARTEX_ENTERPRISE") != "1" || (demo != "" && demo != "0") ||
+			server.ValidateBootstrapIdentity(issuer, clientID, "startup-oidc-check") != nil {
+			return runtimeConfig{}, fmt.Errorf("--require-enterprise-oidc requires enterprise mode and a valid HTTPS production OIDC provider")
+		}
+		if cfg.Mode != "worker" && !validEnterprisePublicOrigin(getenv("ARTEX_PUBLIC_ORIGIN")) {
+			return runtimeConfig{}, fmt.Errorf("--require-enterprise-oidc requires ARTEX_PUBLIC_ORIGIN to be an HTTPS origin (or loopback HTTP)")
+		}
+	}
 	if cfg.WorkerConcurrency < 1 {
 		return runtimeConfig{}, fmt.Errorf("worker concurrency must be >= 1")
 	}
@@ -184,6 +198,27 @@ func parseRuntimeConfig(fs *flag.FlagSet, args []string, getenv func(string) str
 	return cfg, nil
 }
 
+func validEnterprisePublicOrigin(raw string) bool {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if trimmed == "" || strings.Contains(trimmed, "#") {
+		return false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.ForceQuery {
+		return false
+	}
+	if u.Scheme == "https" {
+		return true
+	}
+	if u.Scheme == "http" {
+		switch u.Hostname() {
+		case "localhost", "127.0.0.1", "::1":
+			return true
+		}
+	}
+	return false
+}
+
 func newWorkerID() (string, error) {
 	host, err := os.Hostname()
 	if err != nil || host == "" {
@@ -197,6 +232,9 @@ func newWorkerID() (string, error) {
 }
 
 func run() int {
+	if len(os.Args) > 1 && os.Args[1] == "bootstrap-admin" {
+		return runBootstrapAdmin(os.Args[2:])
+	}
 	cfg, err := parseRuntimeConfig(flag.CommandLine, os.Args[1:], os.Getenv)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err.Error())

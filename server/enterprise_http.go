@@ -185,6 +185,9 @@ func (s *Server) registerEnterprise(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/enterprise/join/{id}/reject", s.enterpriseJoinReject)
 	mux.HandleFunc("GET /api/enterprise/todos", s.enterpriseTodos)
 	mux.HandleFunc("GET /api/enterprise/directory", s.enterpriseDirectory)
+	mux.HandleFunc("GET /api/enterprise/admin/directory", s.enterpriseAdminDirectory)
+	mux.HandleFunc("POST /api/enterprise/admin/directory", s.enterpriseVerifyDirectoryUser)
+	mux.HandleFunc("POST /api/enterprise/projects", s.enterpriseCreateProject)
 	mux.HandleFunc("GET /api/enterprise/projects/{id}/members", s.enterpriseMembers)
 	mux.HandleFunc("POST /api/enterprise/projects/{id}/members", s.enterpriseAddMember)
 	mux.HandleFunc("GET /api/enterprise/projects/{id}/quota", s.enterpriseProjectQuota)
@@ -326,7 +329,73 @@ func (s *Server) enterpriseMe(w http.ResponseWriter, r *http.Request) {
 	if writeEnt(w, err) {
 		return
 	}
+	if provider, ok := s.oidc.(*standardOIDC); ok {
+		me.ProductionOIDC = true
+		me.ContactName = ""
+		me.OIDCSubject = s.ent.IdentitySubject(r.Context(), actor.ID, provider.Issuer())
+	}
 	writeJSON(w, 200, me)
+}
+
+func (s *Server) enterpriseAdminDirectory(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.wantEnt(w, r)
+	if !ok {
+		return
+	}
+	provider, ok := s.oidc.(*standardOIDC)
+	if !ok || !actor.Platform() {
+		writeProductError(w, http.StatusForbidden, "forbidden", "请使用正式企业 SSO 管理员账号", nil)
+		return
+	}
+	items, err := s.ent.ListDirectoryUsers(r.Context(), actor, provider.Issuer())
+	if writeEnt(w, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) enterpriseVerifyDirectoryUser(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.wantEnt(w, r)
+	if !ok {
+		return
+	}
+	provider, ok := s.oidc.(*standardOIDC)
+	if !ok || !actor.Platform() {
+		writeProductError(w, http.StatusForbidden, "forbidden", "请使用正式企业 SSO 管理员账号", nil)
+		return
+	}
+	var in enterprise.VerifyUserInput
+	if err := decode(r, &in); err != nil {
+		writeProductError(w, http.StatusBadRequest, "invalid_request", "请核对员工身份信息", nil)
+		return
+	}
+	account, err := s.ent.VerifyDirectoryUser(r.Context(), actor, provider.Issuer(), in)
+	if writeEnt(w, err) {
+		return
+	}
+	writeJSON(w, http.StatusOK, account)
+}
+
+func (s *Server) enterpriseCreateProject(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.wantEnt(w, r)
+	if !ok {
+		return
+	}
+	provider, ok := s.oidc.(*standardOIDC)
+	if !ok || !actor.Platform() {
+		writeProductError(w, http.StatusForbidden, "forbidden", "请使用正式企业 SSO 管理员账号", nil)
+		return
+	}
+	var in enterprise.NewProject
+	if err := decode(r, &in); err != nil {
+		writeProductError(w, http.StatusBadRequest, "invalid_request", "请核对项目和负责人信息", nil)
+		return
+	}
+	project, err := s.ent.CreateProject(r.Context(), actor, provider.Issuer(), in)
+	if writeEnt(w, err) {
+		return
+	}
+	writeJSON(w, http.StatusCreated, project)
 }
 
 func (s *Server) enterpriseLogout(w http.ResponseWriter, r *http.Request) {
@@ -1027,19 +1096,11 @@ func (s *Server) enterpriseCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "企业登录没有完成，请回到登录页重试。", http.StatusBadRequest)
 		return
 	}
-	if _, demo := s.oidc.(*demoIDP); !demo {
-		for _, account := range demoAccounts() {
-			if sub == account.Sub {
-				http.Error(w, "该企业身份不可用于登录。", http.StatusForbidden)
-				return
-			}
-		}
-	}
-	user, err := s.ent.BindLogin(r.Context(), s.oidc.Issuer(), sub)
-	if writeEnt(w, err) {
+	if _, demo := s.oidc.(*demoIDP); !demo && !productionSubjectAllowed(sub) {
+		http.Error(w, "该企业身份不可用于登录。", http.StatusForbidden)
 		return
 	}
-	sessionID, exp, err := s.ent.StartSession(r.Context(), user.ID)
+	user, sessionID, exp, err := s.ent.StartSSOSession(r.Context(), s.oidc.Issuer(), sub)
 	if writeEnt(w, err) {
 		return
 	}

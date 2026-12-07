@@ -8,6 +8,7 @@ import (
 	"errors"
 	"math/big"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/enterprise"
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -34,6 +36,7 @@ type oidcFixture struct {
 	mu        sync.Mutex
 	key       *rsa.PrivateKey
 	kid       string
+	subject   string
 	grants    map[string]oidcTestGrant
 }
 
@@ -52,7 +55,7 @@ func testRSAKey(t *testing.T) *rsa.PrivateKey {
 
 func newOIDCFixture(t *testing.T) *oidcFixture {
 	t.Helper()
-	idp := &oidcFixture{key: testRSAKey(t), kid: "key-1", grants: make(map[string]oidcTestGrant)}
+	idp := &oidcFixture{subject: testOIDCSubject, key: testRSAKey(t), kid: "key-1", grants: make(map[string]oidcTestGrant)}
 	idp.server = httptest.NewUnstartedServer(http.HandlerFunc(idp.serve))
 	idp.issuer = "http://" + idp.server.Listener.Addr().String() + "/tenant"
 	idp.server.Start()
@@ -87,7 +90,7 @@ func (f *oidcFixture) issue(q url.Values, change func(*jwt.Token) any) (string, 
 	defer f.mu.Unlock()
 	now := time.Now()
 	token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
-		"iss": f.issuer, "sub": testOIDCSubject, "aud": testOIDCClientID,
+		"iss": f.issuer, "sub": f.subject, "aud": testOIDCClientID,
 		"nonce": q.Get("nonce"), "iat": now.Add(-time.Second).Unix(), "exp": now.Add(time.Minute).Unix(),
 	})
 	token.Header["kid"] = f.kid
@@ -436,5 +439,161 @@ func TestEnterpriseStandardOIDCStateAndSession(t *testing.T) {
 		if w.Code != http.StatusNotFound {
 			t.Fatalf("demo endpoint %s in OIDC mode: %d", path, w.Code)
 		}
+	}
+}
+
+func TestEnterpriseOIDCFirstProject(t *testing.T) {
+	f := newOIDCFixture(t)
+	s := newEmptyEnterpriseHTTPTestServer(t)
+	s.oidc = f.provider(t)
+	srv := httptest.NewUnstartedServer(s.Handler())
+	s.publicOrigin = "https://" + srv.Listener.Addr().String()
+	srv.StartTLS()
+	defer srv.Close()
+	from := enterprise.OIDCIdentity{Issuer: "https://previous-issuer.example.test", Subject: "typo"}
+	to := enterprise.OIDCIdentity{Issuer: f.issuer, Subject: testOIDCSubject}
+	if err := s.ent.BootstrapAdmin(t.Context(), from.Issuer, from.Subject, "管理员"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.ent.CorrectBootstrapAdmin(t.Context(), from, to, "管理员"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	login := func(subject string) *http.Client {
+		t.Helper()
+		f.mu.Lock()
+		f.subject = subject
+		f.mu.Unlock()
+		jar, err := cookiejar.New(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client := &http.Client{Transport: srv.Client().Transport, Jar: jar, CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if r.URL.Path == "/enterprise/landing" {
+				return http.ErrUseLastResponse
+			}
+			if len(via) > 5 {
+				return errors.New("too many login redirects")
+			}
+			return nil
+		}}
+		resp, err := client.Get(srv.URL + "/api/enterprise/login")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		loc, err := resp.Location()
+		if err != nil || resp.StatusCode != 302 || loc.Path != "/enterprise/landing" {
+			t.Fatalf("OIDC login status=%d location=%v, err=%v", resp.StatusCode, loc, err)
+		}
+		return client
+	}
+	const subject = "project-owner"
+	owner := login(subject) // First visitor to the empty project directory is not the administrator.
+	base := srv.URL + "/api/enterprise"
+	const self = `{"code":"SOLO","name":"首个项目","owner_name":"管理员","owner_subject":"employee-123"}`
+	if status := apiStatus(t, owner, http.MethodPost, base+"/projects", self); status != 403 {
+		t.Fatalf("first visitor created project: %d", status)
+	}
+	admin := login(testOIDCSubject)
+	if status := apiStatus(t, admin, http.MethodPost, base+"/projects", self); status != 201 {
+		t.Fatalf("single-user first project: %d", status)
+	}
+	var adminMe struct {
+		Platform bool
+		Projects []struct{ Code, Role string }
+	}
+	if err := json.Unmarshal([]byte(apiJSON(t, admin, http.MethodGet, base+"/me", "")), &adminMe); err != nil {
+		t.Fatal(err)
+	}
+	if !adminMe.Platform || len(adminMe.Projects) != 1 || adminMe.Projects[0].Code != "SOLO" || adminMe.Projects[0].Role != "owner" {
+		t.Fatalf("first administrator/owner: %+v", adminMe)
+	}
+	var adminEntry struct{ Kind, Href string }
+	if err := json.Unmarshal([]byte(apiJSON(t, admin, http.MethodGet, base+"/entry", "")), &adminEntry); err != nil {
+		t.Fatal(err)
+	}
+	if adminEntry.Kind != "enterprise" || adminEntry.Href != "/enterprise" {
+		t.Fatalf("solo admin entry hijacked to workbench: %+v", adminEntry)
+	}
+	if status := apiStatus(t, admin, http.MethodPost, base+"/projects", strings.Replace(self, "SOLO", "SOLO2", 1)); status != 409 {
+		t.Fatalf("second self-owned project: %d", status)
+	}
+	if err := s.ent.CorrectBootstrapAdmin(t.Context(), to, from, "另一个账号"); err == nil {
+		t.Fatal("changed the grant after SSO")
+	}
+	const body = `{"code":"A01","name":"试点项目","owner_name":"负责人","owner_subject":"project-owner"}`
+	if status := apiStatus(t, admin, http.MethodPost, base+"/projects", body); status != 201 {
+		t.Fatalf("normal second project: %d", status)
+	}
+	if status := apiStatus(t, owner, http.MethodGet, base+"/me", ""); status != 401 {
+		t.Fatalf("stale owner session: %d", status)
+	}
+	owner = login(subject)
+	var me struct {
+		Gate       string
+		Subject    string `json:"oidc_subject"`
+		Projects   []struct{ ID, Code, Role string }
+		Production bool `json:"production_oidc"`
+	}
+	if err := json.Unmarshal([]byte(apiJSON(t, owner, http.MethodGet, base+"/me", "")), &me); err != nil {
+		t.Fatal(err)
+	}
+	if !me.Production || me.Subject != subject || me.Gate != "ready" || len(me.Projects) != 1 || me.Projects[0].Code != "A01" || me.Projects[0].Role != "owner" {
+		t.Fatalf("project as owner: %+v", me)
+	}
+
+	// Regular employee onboarding: pending_bind -> admin verifies -> join request -> owner approves -> disable/restore.
+	analyst := login("employee-analyst")
+	var analystMe struct {
+		Gate    string
+		Subject string `json:"oidc_subject"`
+	}
+	if err := json.Unmarshal([]byte(apiJSON(t, analyst, http.MethodGet, base+"/me", "")), &analystMe); err != nil {
+		t.Fatal(err)
+	}
+	if analystMe.Gate != "pending_bind" || analystMe.Subject != "employee-analyst" {
+		t.Fatalf("unverified analyst me=%+v", analystMe)
+	}
+	if status := apiStatus(t, analyst, http.MethodPost, base+"/join", `{"code":"A01","purpose":"参与渗透测试"}`); status != 403 {
+		t.Fatalf("pending_bind employee joined before verification: %d", status)
+	}
+	var dirList struct {
+		Items []enterprise.DirectoryAccount `json:"items"`
+	}
+	if err := json.Unmarshal([]byte(apiJSON(t, admin, http.MethodGet, base+"/admin/directory", "")), &dirList); err != nil {
+		t.Fatal(err)
+	}
+	if len(dirList.Items) < 2 {
+		t.Fatalf("expected owner and analyst in admin directory, got %+v", dirList.Items)
+	}
+	if status := apiStatus(t, admin, http.MethodPost, base+"/admin/directory", `{"subject":"employee-analyst","name":"张分析","status":"active"}`); status != 200 {
+		t.Fatalf("verify directory employee: %d", status)
+	}
+	if status := apiStatus(t, analyst, http.MethodGet, base+"/me", ""); status != 401 {
+		t.Fatalf("stale pending_bind session not revoked: %d", status)
+	}
+	analyst = login("employee-analyst")
+	var joinReceipt struct{ ID string }
+	if err := json.Unmarshal([]byte(apiJSON(t, analyst, http.MethodPost, base+"/join", `{"code":"A01","purpose":"参与渗透测试"}`)), &joinReceipt); err != nil || joinReceipt.ID == "" {
+		t.Fatalf("verified employee join request: %+v err=%v", joinReceipt, err)
+	}
+	if status := apiStatus(t, owner, http.MethodPost, base+"/join/"+joinReceipt.ID+"/approve", `{"role":"member"}`); status != 200 {
+		t.Fatalf("owner approve verified employee: %d", status)
+	}
+	if status := apiStatus(t, admin, http.MethodPost, base+"/admin/directory", `{"subject":"employee-analyst","status":"disabled"}`); status != 200 {
+		t.Fatalf("disable employee: %d", status)
+	}
+	analyst = login("employee-analyst")
+	if status := apiStatus(t, analyst, http.MethodGet, base+"/projects/"+me.Projects[0].ID+"/tasks", ""); status != 403 {
+		t.Fatalf("disabled employee still accessed project tasks: %d", status)
+	}
+	if status := apiStatus(t, admin, http.MethodPost, base+"/admin/directory", `{"subject":"employee-analyst","name":"张分析","status":"active"}`); status != 200 {
+		t.Fatalf("restore employee: %d", status)
+	}
+	analyst = login("employee-analyst")
+	if status := apiStatus(t, analyst, http.MethodGet, base+"/projects/"+me.Projects[0].ID+"/tasks", ""); status != 200 {
+		t.Fatalf("restored employee denied project tasks: %d", status)
 	}
 }

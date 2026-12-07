@@ -19,6 +19,7 @@ import (
 )
 
 const s3RequestTimeout = 30 * time.Second
+const s3StreamIdleTimeout = 60 * time.Second
 
 // multipartThreshold is the size above which Put switches to S3 multipart
 // upload so one 30s request timeout cannot cover a cold archive or evidence pack.
@@ -43,6 +44,7 @@ type S3Store struct {
 	client             http.Client
 	multipartThreshold int64
 	multipartPartSize  int64
+	streamIdleTimeout  time.Duration
 }
 
 func NewS3Store(cfg S3Config) (*S3Store, error) {
@@ -61,10 +63,18 @@ func NewS3Store(cfg S3Config) (*S3Store, error) {
 	if cfg.Region == "" {
 		cfg.Region = "us-east-1"
 	}
+	var transport http.RoundTripper
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		cloned := base.Clone()
+		cloned.ResponseHeaderTimeout = s3RequestTimeout
+		cloned.IdleConnTimeout = 90 * time.Second
+		transport = cloned
+	}
 	return &S3Store{
 		endpoint: *endpoint,
 		config:   cfg,
 		client: http.Client{
+			Transport: transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -212,13 +222,14 @@ func (s *S3Store) uploadPart(ctx context.Context, key, uploadID string, number i
 	defer resp.Body.Close()
 	etag := resp.Header.Get("ETag")
 	if etag == "" {
-		etag = `"` + hash + `"`
+		return "", fmt.Errorf("S3 UploadPart %d for %q: missing ETag", number, key)
 	}
 	return etag, nil
 }
 
 func (s *S3Store) completeMultipart(ctx context.Context, key, uploadID string, parts []s3UploadedPart) error {
-	ctx, cancel := context.WithTimeout(ctx, s3RequestTimeout)
+	// S3 can take several minutes to assemble a large object after sending headers.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	var body bytes.Buffer
 	body.WriteString("<CompleteMultipartUpload>")
@@ -231,7 +242,24 @@ func (s *S3Store) completeMultipart(ctx context.Context, key, uploadID string, p
 	if err != nil {
 		return err
 	}
-	return resp.Body.Close()
+	defer resp.Body.Close()
+	// S3 can send the 200 header before assembling the object, then return
+	// an Error document if assembly fails.
+	var result struct {
+		XMLName xml.Name
+		ETag    string
+		Code    string
+	}
+	if err := xml.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
+		return fmt.Errorf("S3 CompleteMultipartUpload %q: %w", key, err)
+	}
+	if result.XMLName.Local == "Error" {
+		return fmt.Errorf("S3 CompleteMultipartUpload %q: %s", key, result.Code)
+	}
+	if result.XMLName.Local != "CompleteMultipartUploadResult" || strings.TrimSpace(result.ETag) == "" {
+		return fmt.Errorf("S3 CompleteMultipartUpload %q: missing completion result or ETag", key)
+	}
+	return nil
 }
 
 func (s *S3Store) abortMultipart(ctx context.Context, key, uploadID string) error {
@@ -262,12 +290,65 @@ func (s *S3Store) Get(ctx context.Context, key string) ([]byte, error) {
 	return data, nil
 }
 
+func (s *S3Store) idleTimeout() time.Duration {
+	if s.streamIdleTimeout > 0 {
+		return s.streamIdleTimeout
+	}
+	return s3StreamIdleTimeout
+}
+
 func (s *S3Store) Open(ctx context.Context, key string) (io.ReadCloser, error) {
-	resp, err := s.request(ctx, http.MethodGet, key, nil, nil, 0, emptySHA256)
+	idle := s.idleTimeout()
+	streamCtx, cancel := context.WithCancelCause(ctx)
+	timer := time.AfterFunc(idle, func() {
+		cancel(fmt.Errorf("S3 GET %q stream stalled for %s", key, idle))
+	})
+	resp, err := s.request(streamCtx, http.MethodGet, key, nil, nil, 0, emptySHA256)
 	if err != nil {
+		timer.Stop()
+		if streamCtx.Err() != nil && ctx.Err() == nil {
+			err = context.Cause(streamCtx)
+		}
+		cancel(nil)
 		return nil, err
 	}
-	return resp.Body, nil
+	timer.Reset(idle)
+	return &s3IdleReadCloser{
+		body:      resp.Body,
+		timer:     timer,
+		idle:      idle,
+		parentCtx: ctx,
+		streamCtx: streamCtx,
+		cancel:    cancel,
+	}, nil
+}
+
+type s3IdleReadCloser struct {
+	body      io.ReadCloser
+	timer     *time.Timer
+	idle      time.Duration
+	parentCtx context.Context
+	streamCtx context.Context
+	cancel    context.CancelCauseFunc
+}
+
+func (r *s3IdleReadCloser) Read(p []byte) (int, error) {
+	r.timer.Reset(r.idle)
+	n, err := r.body.Read(p)
+	if n > 0 {
+		r.timer.Reset(r.idle)
+	}
+	if err != nil && err != io.EOF && r.streamCtx.Err() != nil && r.parentCtx.Err() == nil {
+		return n, context.Cause(r.streamCtx)
+	}
+	return n, err
+}
+
+func (r *s3IdleReadCloser) Close() error {
+	r.timer.Stop()
+	err := r.body.Close()
+	r.cancel(nil)
+	return err
 }
 
 func (s *S3Store) Delete(ctx context.Context, key string) error {

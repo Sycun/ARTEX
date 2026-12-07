@@ -1,0 +1,28 @@
+# Compatibility overlay for previous or customized Compose files.
+services:
+  artex:
+    command: ["--require-enterprise-oidc", "-addr", ":8787", "-proxy", ":8788"]
+    image: "${ARTEX_ENTERPRISE_REPOSITORY:?Set the enterprise image repository}@sha256:${ARTEX_ENTERPRISE_DIGEST:?Set the released image digest hex}"
+    environment:
+      ARTEX_ENTERPRISE: "1"
+      ARTEX_DEMO_IDP: "0"
+      ARTEX_PUBLIC_ORIGIN: ${ARTEX_PUBLIC_ORIGIN:?Set the public HTTPS origin}
+      ARTEX_OIDC_ISSUER: ${ARTEX_OIDC_ISSUER:?Set the enterprise OIDC issuer}
+      ARTEX_OIDC_CLIENT_ID: ${ARTEX_OIDC_CLIENT_ID:?Set the enterprise OIDC client ID}
+      ARTEX_OIDC_CLIENT_SECRET: ${ARTEX_OIDC_CLIENT_SECRET:-}
+      ARTEX_JWT_KEY_DIR: /app/keys
+      ARTEX_SECRET_KEY: ${ARTEX_SECRET_KEY:-}
+      ARTEX_S3_ENDPOINT: ${ARTEX_S3_ENDPOINT:-}
+      ARTEX_S3_BUCKET: ${ARTEX_S3_BUCKET:-}
+      ARTEX_S3_REGION: ${ARTEX_S3_REGION:-}
+      ARTEX_S3_ACCESS_KEY: ${ARTEX_S3_ACCESS_KEY:-}
+      ARTEX_S3_SECRET_KEY: ${ARTEX_S3_SECRET_KEY:-}
+    volumes:
+      - ./keys:/app/keys
+      - ./restricted:/app/restricted
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8787/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 15s

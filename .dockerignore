@@ -3,6 +3,8 @@
 .env.*
 config.json
 jwt.key
+keys/
+restricted/
 **/node_modules
 web/.next
 web/out

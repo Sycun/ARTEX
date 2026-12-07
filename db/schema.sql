@@ -1876,6 +1876,19 @@ CREATE TABLE IF NOT EXISTS ent_sessions (
 CREATE INDEX IF NOT EXISTS idx_ent_sessions_user_expiry
     ON ent_sessions(user_id, revoked_at, idle_expires);
 
+-- Historical sessions record a user, not an issuer. Backfill only unambiguous
+-- bindings once. New callbacks mark the exact identity in the session transaction.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid='ent_identities'::regclass
+                   AND attname='last_sso_at' AND NOT attisdropped) THEN
+        ALTER TABLE ent_identities ADD COLUMN last_sso_at TIMESTAMPTZ;
+        UPDATE ent_identities i SET last_sso_at=(SELECT max(s.created_at) FROM ent_sessions s
+            WHERE s.user_id=i.user_id AND s.created_at>=i.created_at)
+        WHERE NOT EXISTS (SELECT 1 FROM ent_identities j WHERE j.user_id=i.user_id AND j.id<>i.id);
+    END IF;
+END $$;
+
 CREATE TABLE IF NOT EXISTS ent_login_states (
     state TEXT PRIMARY KEY,
     nonce TEXT NOT NULL,
@@ -1893,6 +1906,18 @@ CREATE TABLE IF NOT EXISTS ent_init_grants (
     note TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE ent_init_grants ADD COLUMN IF NOT EXISTS grantee_id TEXT REFERENCES ent_users(id);
+ALTER TABLE ent_init_grants ADD COLUMN IF NOT EXISTS bootstrap_assigned_at TIMESTAMPTZ;
+ALTER TABLE ent_init_grants ADD COLUMN IF NOT EXISTS first_sso_at TIMESTAMPTZ;
+ALTER TABLE ent_init_grants ADD COLUMN IF NOT EXISTS first_project_at TIMESTAMPTZ;
+ALTER TABLE ent_init_grants ADD COLUMN IF NOT EXISTS previous_directory JSONB;
+-- Existing grants predate the durable first-login marker. Revoked sessions
+-- still prove that their holder previously completed the SSO callback.
+UPDATE ent_init_grants g SET bootstrap_assigned_at=g.created_at,
+    first_sso_at=(SELECT min(s.created_at) FROM ent_sessions s
+        WHERE s.user_id=g.grantee_id AND (s.created_at>=g.created_at OR s.revoked_at IS NULL OR s.revoked_at>g.created_at))
+WHERE g.id='oidc-bootstrap' AND g.bootstrap_assigned_at IS NULL;
+
 
 CREATE TABLE IF NOT EXISTS ent_projects (
     id TEXT PRIMARY KEY,
