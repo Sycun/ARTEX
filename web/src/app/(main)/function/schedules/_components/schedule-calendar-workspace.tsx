@@ -59,6 +59,8 @@ import {
 import { scheduleDisplay } from "@/lib/schedule-display";
 import type { ProxyPoolEntry, Task, TaskSchedule } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { functionHref } from "@/lib/workbench-path";
+
 import { MonthSwimlaneView } from "./month-swimlane-view";
 
 const HOUR_HEIGHT = 52; // px per hour slot in scrollable Day/Week time grid
@@ -130,7 +132,6 @@ type ExpandDragState = {
 };
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? React.useLayoutEffect : React.useEffect;
-
 
 function addYearMonth(year: number, month: number, deltaMonths: number): { year: number; month: number } {
   const d = new Date(Date.UTC(year, month - 1 + deltaMonths, 1));
@@ -209,34 +210,34 @@ function useContinuousTrackSlider({
     return visibleUnitsRef.current === 1 ? 420 : 140;
   }, []);
 
-  const getSnapThreshold = React.useCallback(
-    (unitSize: number, wrappedInGesture: boolean) => {
-      if (visibleUnitsRef.current === 1) {
-        return wrappedInGesture ? Math.min(unitSize * 0.35, 160) : Math.min(unitSize * 0.18, 120);
-      }
-      return wrappedInGesture ? Math.min(unitSize * 0.38, 140) : Math.min(unitSize * 0.22, 88);
-    },
-    [],
-  );
+  const getSnapThreshold = React.useCallback((unitSize: number, wrappedInGesture: boolean) => {
+    if (visibleUnitsRef.current === 1) {
+      return wrappedInGesture ? Math.min(unitSize * 0.35, 160) : Math.min(unitSize * 0.18, 120);
+    }
+    return wrappedInGesture ? Math.min(unitSize * 0.38, 140) : Math.min(unitSize * 0.22, 88);
+  }, []);
 
-  const applyOffsetNow = React.useCallback((px: number) => {
-    offsetPxRef.current = px;
-    const unitSize = getUnitSize();
-    const maxDomPx = Math.max(unitSize * 0.5, (bufferUnitsRef.current - 0.05) * unitSize);
-    const visualPx = Math.max(-maxDomPx, Math.min(maxDomPx, px));
-    const pct = basePctRef.current;
-    const transform =
-      axisRef.current === "y"
-        ? Math.abs(visualPx) < 0.05
-          ? `translate3d(0, -${pct}%, 0)`
-          : `translate3d(0, calc(-${pct}% + ${visualPx.toFixed(2)}px), 0)`
-        : Math.abs(visualPx) < 0.05
-          ? `translate3d(-${pct}%, 0, 0)`
-          : `translate3d(calc(-${pct}% + ${visualPx.toFixed(2)}px), 0, 0)`;
-    if (headerTrackRef.current) headerTrackRef.current.style.transform = transform;
-    if (allDayTrackRef.current) allDayTrackRef.current.style.transform = transform;
-    if (gridTrackRef.current) gridTrackRef.current.style.transform = transform;
-  }, [getUnitSize]);
+  const applyOffsetNow = React.useCallback(
+    (px: number) => {
+      offsetPxRef.current = px;
+      const unitSize = getUnitSize();
+      const maxDomPx = Math.max(unitSize * 0.5, (bufferUnitsRef.current - 0.05) * unitSize);
+      const visualPx = Math.max(-maxDomPx, Math.min(maxDomPx, px));
+      const pct = basePctRef.current;
+      const transform =
+        axisRef.current === "y"
+          ? Math.abs(visualPx) < 0.05
+            ? `translate3d(0, -${pct}%, 0)`
+            : `translate3d(0, calc(-${pct}% + ${visualPx.toFixed(2)}px), 0)`
+          : Math.abs(visualPx) < 0.05
+            ? `translate3d(-${pct}%, 0, 0)`
+            : `translate3d(calc(-${pct}% + ${visualPx.toFixed(2)}px), 0, 0)`;
+      if (headerTrackRef.current) headerTrackRef.current.style.transform = transform;
+      if (allDayTrackRef.current) allDayTrackRef.current.style.transform = transform;
+      if (gridTrackRef.current) gridTrackRef.current.style.transform = transform;
+    },
+    [getUnitSize],
+  );
 
   const scheduleDraw = React.useCallback(() => {
     if (drawRafRef.current !== null) return;
@@ -330,9 +331,7 @@ function useContinuousTrackSlider({
         stepUnits = quickFlickDir;
       } else if (Math.abs(logical) >= threshold) {
         stepUnits =
-          logical > 0
-            ? -Math.max(1, Math.round(logical / unitSize))
-            : Math.max(1, Math.round(-logical / unitSize));
+          logical > 0 ? -Math.max(1, Math.round(logical / unitSize)) : Math.max(1, Math.round(-logical / unitSize));
       }
       const maxStep = Math.max(1, bufferUnitsRef.current);
       stepUnits = Math.max(-maxStep, Math.min(maxStep, stepUnits));
@@ -473,7 +472,16 @@ function useContinuousTrackSlider({
       el.removeEventListener("wheel", onWheel);
       if (idleTimer !== null) window.clearTimeout(idleTimer);
     };
-  }, [attachKey, cancelAnimations, clampStepOffset, getUnitSize, getSnapThreshold, maybeWrapLive, scheduleDraw, snapToNearestUnit]);
+  }, [
+    attachKey,
+    cancelAnimations,
+    clampStepOffset,
+    getUnitSize,
+    getSnapThreshold,
+    maybeWrapLive,
+    scheduleDraw,
+    snapToNearestUnit,
+  ]);
 
   // Unified pointer (mouse + touch + pen) 1:1 continuous unit drag.
   const onPointerDown = React.useCallback(
@@ -783,10 +791,7 @@ export function ScheduleCalendarWorkspace({
     const q = query.trim().toLowerCase();
     if (!q) return schedules;
     return schedules.filter((item) =>
-      [item.name, item.remark ?? "", String(item.id), ...item.task_ids.map(String)]
-        .join(" ")
-        .toLowerCase()
-        .includes(q),
+      [item.name, item.remark ?? "", String(item.id), ...item.task_ids.map(String)].join(" ").toLowerCase().includes(q),
     );
   }, [schedules, query]);
 
@@ -1129,9 +1134,10 @@ export function ScheduleCalendarWorkspace({
     trackKey: viewMode === "week" ? weekStartDateKey : anchorDateKey,
     onShiftUnits: shiftTimeGridDays,
     shouldIgnorePointerDown: (target) =>
-      Boolean(target?.closest('[data-calendar-event="true"], [data-no-calendar-swipe="true"], input, textarea, select')),
-    shouldIgnoreWheel: (target) =>
-      Boolean(target?.closest('[data-no-calendar-swipe="true"], input, textarea, select')),
+      Boolean(
+        target?.closest('[data-calendar-event="true"], [data-no-calendar-swipe="true"], input, textarea, select'),
+      ),
+    shouldIgnoreWheel: (target) => Boolean(target?.closest('[data-no-calendar-swipe="true"], input, textarea, select')),
   });
 
   const setDayColumnsViewportRef = React.useCallback(
@@ -1151,9 +1157,10 @@ export function ScheduleCalendarWorkspace({
     trackKey: monthStartDateKey,
     onShiftUnits: shiftMonthDays,
     shouldIgnorePointerDown: (target) =>
-      Boolean(target?.closest('[data-calendar-event="true"], [data-no-calendar-swipe="true"], input, textarea, select')),
-    shouldIgnoreWheel: (target) =>
-      Boolean(target?.closest('[data-no-calendar-swipe="true"], input, textarea, select')),
+      Boolean(
+        target?.closest('[data-calendar-event="true"], [data-no-calendar-swipe="true"], input, textarea, select'),
+      ),
+    shouldIgnoreWheel: (target) => Boolean(target?.closest('[data-no-calendar-swipe="true"], input, textarea, select')),
   });
 
   const yearSlide = useContinuousTrackSlider({
@@ -1165,9 +1172,10 @@ export function ScheduleCalendarWorkspace({
     trackKey: `${yearStartQuarter.year}-${yearStartQuarter.month}`,
     onShiftUnits: shiftYearQuarters,
     shouldIgnorePointerDown: (target) =>
-      Boolean(target?.closest('[data-calendar-event="true"], [data-no-calendar-swipe="true"], input, textarea, select')),
-    shouldIgnoreWheel: (target) =>
-      Boolean(target?.closest('[data-no-calendar-swipe="true"], input, textarea, select')),
+      Boolean(
+        target?.closest('[data-calendar-event="true"], [data-no-calendar-swipe="true"], input, textarea, select'),
+      ),
+    shouldIgnoreWheel: (target) => Boolean(target?.closest('[data-no-calendar-swipe="true"], input, textarea, select')),
   });
 
   const yearViewportNodeRef = React.useRef<HTMLDivElement | null>(null);
@@ -1273,7 +1281,8 @@ export function ScheduleCalendarWorkspace({
     bufferUnits: 1,
     trackKey: `${miniPickerMode}:${miniMonth.year}-${miniMonth.month}`,
     onShiftUnits: shiftMiniBySteps,
-    shouldIgnorePointerDown: (target) => Boolean(target?.closest('[data-no-calendar-swipe="true"], input, textarea, select')),
+    shouldIgnorePointerDown: (target) =>
+      Boolean(target?.closest('[data-no-calendar-swipe="true"], input, textarea, select')),
     shouldIgnoreWheel: (target) => Boolean(target?.closest('[data-no-calendar-swipe="true"], input, textarea, select')),
   });
   const shiftMiniPeriod = miniSlide.slideByUnits;
@@ -1327,9 +1336,7 @@ export function ScheduleCalendarWorkspace({
   const miniYearBlockStart = Math.floor(miniMonth.year / 12) * 12;
   const shortMonthNames = React.useMemo(
     () =>
-      Array.from({ length: 12 }, (_, idx) =>
-        dateFormatters.monthShortFmt.format(new Date(Date.UTC(2026, idx, 15))),
-      ),
+      Array.from({ length: 12 }, (_, idx) => dateFormatters.monthShortFmt.format(new Date(Date.UTC(2026, idx, 15)))),
     [dateFormatters],
   );
 
@@ -1630,7 +1637,7 @@ export function ScheduleCalendarWorkspace({
               {linkedTasks.map(({ id, task }) => (
                 <Link
                   key={id}
-                  href={`/function/tasks/detail?id=${encodeURIComponent(String(id))}`}
+                  href={functionHref(`/function/tasks/detail?id=${encodeURIComponent(String(id))}`)}
                   className="flex items-center justify-between gap-2 rounded-md px-2 py-1 text-xs transition-colors hover:bg-muted"
                 >
                   <span className="flex min-w-0 items-center gap-1.5">
@@ -1685,122 +1692,89 @@ export function ScheduleCalendarWorkspace({
             sidebarOpen ? "translate-x-0" : "-translate-x-2",
           )}
         >
-        {/* Search */}
-        <div className="relative">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={query}
-            onChange={(e) => onQueryChange(e.target.value)}
-            placeholder={translate("schedule.calendar.searchEvents")}
-            className="h-8 rounded-full bg-background pl-8 text-xs shadow-none"
-          />
-        </div>
-
-        {/* Mini Month / Year Calendar (supports smooth horizontal swipe + drill-down 年/月/日) */}
-        <div
-          ref={miniSlide.containerRef}
-          className="space-y-2 overflow-hidden overscroll-x-contain touch-pan-y select-none"
-          title={translate("schedule.calendar.swipeHint")}
-          onPointerDown={miniSlide.onPointerDown}
-          onClickCapture={miniSlide.onClickCapture}
-        >
-          <div className="flex items-center justify-between px-1" data-no-calendar-swipe="true">
-            <button
-              type="button"
-              title={translate("schedule.calendar.yearPickerHint")}
-              onClick={() =>
-                setMiniPickerMode((prev) => (prev === "days" ? "months" : prev === "months" ? "years" : "days"))
-              }
-              className="rounded px-1 py-0.5 font-semibold text-xs transition-colors hover:bg-accent"
-            >
-              {miniPickerMode === "days"
-                ? miniMonthTitle
-                : miniPickerMode === "months"
-                  ? dateFormatters.yearFmt.format(new Date(Date.UTC(miniMonth.year, 0, 15)))
-                  : `${miniYearBlockStart} – ${miniYearBlockStart + 11}`}
-            </button>
-            <div className="flex items-center gap-0.5">
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                aria-label={translate("schedule.calendar.prevMonth")}
-                onClick={() => shiftMiniPeriod(-1)}
-              >
-                <ChevronLeft className="size-3.5" />
-              </Button>
-              <Button
-                type="button"
-                size="icon-xs"
-                variant="ghost"
-                aria-label={translate("schedule.calendar.nextMonth")}
-                onClick={() => shiftMiniPeriod(1)}
-              >
-                <ChevronRight className="size-3.5" />
-              </Button>
-            </div>
+          {/* Search */}
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={query}
+              onChange={(e) => onQueryChange(e.target.value)}
+              placeholder={translate("schedule.calendar.searchEvents")}
+              className="h-8 rounded-full bg-background pl-8 text-xs shadow-none"
+            />
           </div>
-          {miniPickerMode === "days" ? (
-            <div className="grid grid-cols-7 text-center text-[10px] font-medium text-muted-foreground">
-              {[1, 2, 3, 4, 5, 6, 7].map((wd) => (
-                <div key={wd} className="py-1">
-                  {translate(`schedule.calendar.weekdayShort.${wd}`)}
-                </div>
-              ))}
+
+          {/* Mini Month / Year Calendar (supports smooth horizontal swipe + drill-down 年/月/日) */}
+          <div
+            ref={miniSlide.containerRef}
+            className="space-y-2 overflow-hidden overscroll-x-contain touch-pan-y select-none"
+            title={translate("schedule.calendar.swipeHint")}
+            onPointerDown={miniSlide.onPointerDown}
+            onClickCapture={miniSlide.onClickCapture}
+          >
+            <div className="flex items-center justify-between px-1" data-no-calendar-swipe="true">
+              <button
+                type="button"
+                title={translate("schedule.calendar.yearPickerHint")}
+                onClick={() =>
+                  setMiniPickerMode((prev) => (prev === "days" ? "months" : prev === "months" ? "years" : "days"))
+                }
+                className="rounded px-1 py-0.5 font-semibold text-xs transition-colors hover:bg-accent"
+              >
+                {miniPickerMode === "days"
+                  ? miniMonthTitle
+                  : miniPickerMode === "months"
+                    ? dateFormatters.yearFmt.format(new Date(Date.UTC(miniMonth.year, 0, 15)))
+                    : `${miniYearBlockStart} – ${miniYearBlockStart + 11}`}
+              </button>
+              <div className="flex items-center gap-0.5">
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={translate("schedule.calendar.prevMonth")}
+                  onClick={() => shiftMiniPeriod(-1)}
+                >
+                  <ChevronLeft className="size-3.5" />
+                </Button>
+                <Button
+                  type="button"
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label={translate("schedule.calendar.nextMonth")}
+                  onClick={() => shiftMiniPeriod(1)}
+                >
+                  <ChevronRight className="size-3.5" />
+                </Button>
+              </div>
             </div>
-          ) : null}
-          <div className="overflow-hidden">
-            <div ref={miniSlide.gridTrackRef} className="grid will-change-transform" style={threePaneTrackStyle}>
-              {miniPickerMode === "years"
-                ? [-1, 0, 1].map((delta) => {
-                    const blockStart = miniYearBlockStart + delta * 12;
-                    return (
-                      <div key={blockStart} className="grid grid-cols-3 gap-1 pt-1">
-                        {Array.from({ length: 12 }, (_, idx) => {
-                          const y = blockStart + idx;
-                          const isCurrent = y === nowParts.year;
-                          const isSelected = y === miniMonth.year;
-                          return (
-                            <button
-                              key={y}
-                              type="button"
-                              onClick={() => {
-                                setMiniMonth((prev) => ({ year: y, month: prev.month }));
-                                jumpToDateKey(makeDateKey(y, miniMonth.month, 1));
-                                setMiniPickerMode("months");
-                              }}
-                              className={cn(
-                                "rounded-md py-1.5 font-medium text-xs transition-colors",
-                                isCurrent && "bg-blue-600 text-white hover:bg-blue-700",
-                                !isCurrent && isSelected && "bg-accent text-foreground ring-1 ring-border",
-                                !isCurrent && !isSelected && "hover:bg-accent/70",
-                              )}
-                            >
-                              {y}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    );
-                  })
-                : miniPickerMode === "months"
+            {miniPickerMode === "days" ? (
+              <div className="grid grid-cols-7 text-center text-[10px] font-medium text-muted-foreground">
+                {[1, 2, 3, 4, 5, 6, 7].map((wd) => (
+                  <div key={wd} className="py-1">
+                    {translate(`schedule.calendar.weekdayShort.${wd}`)}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            <div className="overflow-hidden">
+              <div ref={miniSlide.gridTrackRef} className="grid will-change-transform" style={threePaneTrackStyle}>
+                {miniPickerMode === "years"
                   ? [-1, 0, 1].map((delta) => {
-                      const paneYear = miniMonth.year + delta;
+                      const blockStart = miniYearBlockStart + delta * 12;
                       return (
-                        <div key={paneYear} className="grid grid-cols-3 gap-1 pt-1">
-                          {shortMonthNames.map((label, idx) => {
-                            const m = idx + 1;
-                            const isCurrent = paneYear === nowParts.year && m === nowParts.month;
-                            const isSelected = paneYear === anchorParts.year && m === anchorParts.month;
+                        <div key={blockStart} className="grid grid-cols-3 gap-1 pt-1">
+                          {Array.from({ length: 12 }, (_, idx) => {
+                            const y = blockStart + idx;
+                            const isCurrent = y === nowParts.year;
+                            const isSelected = y === miniMonth.year;
                             return (
                               <button
-                                key={m}
+                                key={y}
                                 type="button"
                                 onClick={() => {
-                                  setMiniMonth({ year: paneYear, month: m });
-                                  jumpToDateKey(makeDateKey(paneYear, m, 1));
-                                  setMiniPickerMode("days");
-                                  if (viewMode === "list") setViewMode("month");
+                                  setMiniMonth((prev) => ({ year: y, month: prev.month }));
+                                  jumpToDateKey(makeDateKey(y, miniMonth.month, 1));
+                                  setMiniPickerMode("months");
                                 }}
                                 className={cn(
                                   "rounded-md py-1.5 font-medium text-xs transition-colors",
@@ -1809,151 +1783,190 @@ export function ScheduleCalendarWorkspace({
                                   !isCurrent && !isSelected && "hover:bg-accent/70",
                                 )}
                               >
-                                {label}
+                                {y}
                               </button>
                             );
                           })}
                         </div>
                       );
                     })
-                  : miniMonthPanes.map((pane) => (
-                      <div key={pane.key} className="grid grid-cols-7 gap-y-0.5 text-center text-xs">
-                        {pane.keys.map((dk) => {
-                          const p = parseDateKey(dk);
-                          const inMonth = p?.month === pane.month;
-                          const isToday = dk === todayKey;
-                          const isSelected = dk === anchorDateKey;
-                          const dayCount = miniMonthCountByDay.get(dk) ?? 0;
-                          return (
-                            <button
-                              key={dk}
-                              type="button"
-                              title={dayCount > 0 ? translate("schedule.calendar.dayEventCount", { count: dayCount }) : undefined}
-                              onClick={() => {
-                                jumpToDateKey(dk);
-                                if (viewMode === "list" || viewMode === "year") setViewMode("day");
-                              }}
-                              className={cn(
-                                "mx-auto flex size-7 items-center justify-center rounded-full text-[11px] transition-colors",
-                                !inMonth && "text-muted-foreground/45",
-                                isToday && "bg-blue-600 font-semibold text-white hover:bg-blue-700",
-                                !isToday && isSelected && "bg-accent font-semibold text-foreground ring-1 ring-border",
-                                !isToday && !isSelected && "hover:bg-accent/70",
-                              )}
-                            >
-                              {p?.day}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    ))}
+                  : miniPickerMode === "months"
+                    ? [-1, 0, 1].map((delta) => {
+                        const paneYear = miniMonth.year + delta;
+                        return (
+                          <div key={paneYear} className="grid grid-cols-3 gap-1 pt-1">
+                            {shortMonthNames.map((label, idx) => {
+                              const m = idx + 1;
+                              const isCurrent = paneYear === nowParts.year && m === nowParts.month;
+                              const isSelected = paneYear === anchorParts.year && m === anchorParts.month;
+                              return (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  onClick={() => {
+                                    setMiniMonth({ year: paneYear, month: m });
+                                    jumpToDateKey(makeDateKey(paneYear, m, 1));
+                                    setMiniPickerMode("days");
+                                    if (viewMode === "list") setViewMode("month");
+                                  }}
+                                  className={cn(
+                                    "rounded-md py-1.5 font-medium text-xs transition-colors",
+                                    isCurrent && "bg-blue-600 text-white hover:bg-blue-700",
+                                    !isCurrent && isSelected && "bg-accent text-foreground ring-1 ring-border",
+                                    !isCurrent && !isSelected && "hover:bg-accent/70",
+                                  )}
+                                >
+                                  {label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        );
+                      })
+                    : miniMonthPanes.map((pane) => (
+                        <div key={pane.key} className="grid grid-cols-7 gap-y-0.5 text-center text-xs">
+                          {pane.keys.map((dk) => {
+                            const p = parseDateKey(dk);
+                            const inMonth = p?.month === pane.month;
+                            const isToday = dk === todayKey;
+                            const isSelected = dk === anchorDateKey;
+                            const dayCount = miniMonthCountByDay.get(dk) ?? 0;
+                            return (
+                              <button
+                                key={dk}
+                                type="button"
+                                title={
+                                  dayCount > 0
+                                    ? translate("schedule.calendar.dayEventCount", { count: dayCount })
+                                    : undefined
+                                }
+                                onClick={() => {
+                                  jumpToDateKey(dk);
+                                  if (viewMode === "list" || viewMode === "year") setViewMode("day");
+                                }}
+                                className={cn(
+                                  "mx-auto flex size-7 items-center justify-center rounded-full text-[11px] transition-colors",
+                                  !inMonth && "text-muted-foreground/45",
+                                  isToday && "bg-blue-600 font-semibold text-white hover:bg-blue-700",
+                                  !isToday &&
+                                    isSelected &&
+                                    "bg-accent font-semibold text-foreground ring-1 ring-border",
+                                  !isToday && !isSelected && "hover:bg-accent/70",
+                                )}
+                              >
+                                {p?.day}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ))}
+              </div>
             </div>
           </div>
-        </div>
 
-        {/* Status / Calendar Filters */}
-        <div className="space-y-1.5 border-t pt-3">
-          <div className="flex items-center justify-between px-1">
-            <span className="font-medium text-muted-foreground text-[11px]">
-              {translate("schedule.calendar.filters")}
-            </span>
-            <button
-              type="button"
-              className="text-[11px] text-muted-foreground hover:text-foreground"
-              onClick={() =>
-                setEnabledStatuses({
-                  running: true,
-                  waiting: true,
-                  outside: true,
-                  paused: true,
-                  completed: true,
-                  error: true,
-                })
-              }
-            >
-              {translate("schedule.calendar.selectAll")}
-            </button>
-          </div>
-          <div className="space-y-1">
-            {ALL_STATUSES.map((st) => {
-              const style = STATUS_STYLE[st];
-              const checked = enabledStatuses[st];
-              return (
-                <label
-                  key={st}
-                  title={translate(`schedule.statusHint.${st}`)}
-                  className="flex cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-accent/60"
-                >
-                  <span className="flex items-center gap-2">
-                    <Checkbox
-                      checked={checked}
-                      onCheckedChange={(v) => setEnabledStatuses((prev) => ({ ...prev, [st]: v === true }))}
-                    />
-                    <span>{translate(`schedule.status.${st}`)}</span>
-                  </span>
-                  <span className="flex items-center gap-2 tabular-nums text-muted-foreground">
-                    <span className={cn("size-2 rounded-full", style.dot)} />
-                    <span className="w-5 text-right">{statusCounts[st]}</span>
-                  </span>
-                </label>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Up Next */}
-        <div className="space-y-2 border-t pt-3">
-          <div className="px-1 font-medium text-muted-foreground text-[11px]">
-            {translate("schedule.calendar.upNext")}
-          </div>
-          {upcomingItems.length === 0 ? (
-            <div className="px-1 text-muted-foreground text-xs">{translate("schedule.calendar.noUpcoming")}</div>
-          ) : (
-            <div className="space-y-1.5">
-              {upcomingItems.map(({ schedule, deltaMs, nextMs }) => {
-                const style = STATUS_STYLE[schedule.status] ?? STATUS_STYLE.waiting;
-                const nextZoned = toZonedParts(nextMs, displayOffset);
+          {/* Status / Calendar Filters */}
+          <div className="space-y-1.5 border-t pt-3">
+            <div className="flex items-center justify-between px-1">
+              <span className="font-medium text-muted-foreground text-[11px]">
+                {translate("schedule.calendar.filters")}
+              </span>
+              <button
+                type="button"
+                className="text-[11px] text-muted-foreground hover:text-foreground"
+                onClick={() =>
+                  setEnabledStatuses({
+                    running: true,
+                    waiting: true,
+                    outside: true,
+                    paused: true,
+                    completed: true,
+                    error: true,
+                  })
+                }
+              >
+                {translate("schedule.calendar.selectAll")}
+              </button>
+            </div>
+            <div className="space-y-1">
+              {ALL_STATUSES.map((st) => {
+                const style = STATUS_STYLE[st];
+                const checked = enabledStatuses[st];
                 return (
-                  <button
-                    key={schedule.id}
-                    type="button"
-                    onClick={() => {
-                      jumpToDateKey(nextZoned.dateKey);
-                      if (viewMode === "list") setViewMode("week");
-                      const matchingOcc = occurrences.find((o) => o.scheduleId === schedule.id) ?? {
-                        id: `${schedule.id}:${nextZoned.dateKey}:upnext`,
-                        scheduleId: schedule.id,
-                        schedule,
-                        dateKey: nextZoned.dateKey,
-                        startMin: 0,
-                        endMin: 60,
-                        allDay: !schedule.end_time,
-                        displayTimeRange: `${schedule.start_time.slice(0, 5)}${schedule.end_time ? ` - ${schedule.end_time.slice(0, 5)}` : ""}`,
-                      };
-                      setPopoverTimelineOpen(false);
-                      setSelectedOccurrence(matchingOcc);
-                    }}
-                    className="flex w-full items-start justify-between gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-accent/70"
+                  <label
+                    key={st}
+                    title={translate(`schedule.statusHint.${st}`)}
+                    className="flex cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1 text-xs hover:bg-accent/60"
                   >
-                    <div className="flex min-w-0 items-start gap-2">
-                      <span className={cn("mt-1.5 size-2 shrink-0 rounded-full", style.dot)} />
-                      <div className="min-w-0">
-                        <div className="truncate font-medium text-xs">{schedule.name}</div>
-                        <div className="truncate font-mono text-[11px] text-muted-foreground">
-                          {schedule.start_time.slice(0, 5)}
-                          {schedule.end_time ? ` - ${schedule.end_time.slice(0, 5)}` : ""}
-                        </div>
-                      </div>
-                    </div>
-                    <span className="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground">
-                      {formatCountdown(deltaMs, schedule.status)}
+                    <span className="flex items-center gap-2">
+                      <Checkbox
+                        checked={checked}
+                        onCheckedChange={(v) => setEnabledStatuses((prev) => ({ ...prev, [st]: v === true }))}
+                      />
+                      <span>{translate(`schedule.status.${st}`)}</span>
                     </span>
-                  </button>
+                    <span className="flex items-center gap-2 tabular-nums text-muted-foreground">
+                      <span className={cn("size-2 rounded-full", style.dot)} />
+                      <span className="w-5 text-right">{statusCounts[st]}</span>
+                    </span>
+                  </label>
                 );
               })}
             </div>
-          )}
-        </div>
+          </div>
+
+          {/* Up Next */}
+          <div className="space-y-2 border-t pt-3">
+            <div className="px-1 font-medium text-muted-foreground text-[11px]">
+              {translate("schedule.calendar.upNext")}
+            </div>
+            {upcomingItems.length === 0 ? (
+              <div className="px-1 text-muted-foreground text-xs">{translate("schedule.calendar.noUpcoming")}</div>
+            ) : (
+              <div className="space-y-1.5">
+                {upcomingItems.map(({ schedule, deltaMs, nextMs }) => {
+                  const style = STATUS_STYLE[schedule.status] ?? STATUS_STYLE.waiting;
+                  const nextZoned = toZonedParts(nextMs, displayOffset);
+                  return (
+                    <button
+                      key={schedule.id}
+                      type="button"
+                      onClick={() => {
+                        jumpToDateKey(nextZoned.dateKey);
+                        if (viewMode === "list") setViewMode("week");
+                        const matchingOcc = occurrences.find((o) => o.scheduleId === schedule.id) ?? {
+                          id: `${schedule.id}:${nextZoned.dateKey}:upnext`,
+                          scheduleId: schedule.id,
+                          schedule,
+                          dateKey: nextZoned.dateKey,
+                          startMin: 0,
+                          endMin: 60,
+                          allDay: !schedule.end_time,
+                          displayTimeRange: `${schedule.start_time.slice(0, 5)}${schedule.end_time ? ` - ${schedule.end_time.slice(0, 5)}` : ""}`,
+                        };
+                        setPopoverTimelineOpen(false);
+                        setSelectedOccurrence(matchingOcc);
+                      }}
+                      className="flex w-full items-start justify-between gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-accent/70"
+                    >
+                      <div className="flex min-w-0 items-start gap-2">
+                        <span className={cn("mt-1.5 size-2 shrink-0 rounded-full", style.dot)} />
+                        <div className="min-w-0">
+                          <div className="truncate font-medium text-xs">{schedule.name}</div>
+                          <div className="truncate font-mono text-[11px] text-muted-foreground">
+                            {schedule.start_time.slice(0, 5)}
+                            {schedule.end_time ? ` - ${schedule.end_time.slice(0, 5)}` : ""}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="shrink-0 whitespace-nowrap text-[11px] text-muted-foreground">
+                        {formatCountdown(deltaMs, schedule.status)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       </aside>
 
@@ -1970,9 +1983,7 @@ export function ScheduleCalendarWorkspace({
                 sidebarOpen ? "schedule.calendar.collapseSidebar" : "schedule.calendar.expandSidebar",
               )}
               aria-expanded={sidebarOpen}
-              title={translate(
-                sidebarOpen ? "schedule.calendar.collapseSidebar" : "schedule.calendar.expandSidebar",
-              )}
+              title={translate(sidebarOpen ? "schedule.calendar.collapseSidebar" : "schedule.calendar.expandSidebar")}
               className="h-8 w-8 shrink-0 rounded-md"
               onClick={toggleSidebar}
             >
@@ -2183,7 +2194,9 @@ export function ScheduleCalendarWorkspace({
 
         {/* Main Content Body (continuous unit-by-unit track viewports; keyed per viewMode to prevent DOM/transform reuse) */}
         {viewMode === "list" ? (
-          <div key="list" className="flex-1 overflow-auto p-4">{listViewContent}</div>
+          <div key="list" className="flex-1 overflow-auto p-4">
+            {listViewContent}
+          </div>
         ) : viewMode === "year" && yearTrackColumns.length > 0 ? (
           /* Year View: continuous quarter columns (3 months per column) gliding 1 column at a time horizontally */
           <div
@@ -2281,9 +2294,7 @@ export function ScheduleCalendarWorkspace({
                                         const vw = window.innerWidth;
                                         const vh = window.innerHeight;
                                         const rawLeft =
-                                          rect.right + 10 + cardW <= vw - 12
-                                            ? rect.right + 10
-                                            : rect.left - cardW - 10;
+                                          rect.right + 10 + cardW <= vw - 12 ? rect.right + 10 : rect.left - cardW - 10;
                                         const left = Math.max(12, Math.min(rawLeft, vw - cardW - 12));
                                         const top = Math.max(12, Math.min(rect.top - 16, vh - cardH - 12));
                                         setYearDayPopover({ dateKey: dk, left, top });
@@ -2324,130 +2335,131 @@ export function ScheduleCalendarWorkspace({
             </div>
 
             {/* Floating Day Agenda Popover for Year view */}
-            {yearDayPopover && (() => {
-              const dk = yearDayPopover.dateKey;
-              const p = parseDateKey(dk);
-              const dayDate = p ? new Date(Date.UTC(p.year, p.month - 1, p.day)) : null;
-              const dayOccs = yearTrackColumns[0]?.dayOccurrences.get(dk) ?? [];
-              const isTodayPop = dk === todayKey;
-              return (
-                <div
-                  data-year-day-popover="true"
-                  data-no-calendar-swipe="true"
-                  style={{ left: `${yearDayPopover.left}px`, top: `${yearDayPopover.top}px` }}
-                  className="fixed z-40 flex w-[304px] max-h-[330px] flex-col overflow-hidden rounded-xl border bg-popover/98 text-popover-foreground shadow-xl ring-1 ring-border/60 backdrop-blur-xs"
-                >
-                  <div className="flex items-center justify-between gap-2 border-b px-3 py-2.5">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <span className="truncate font-semibold text-xs">
-                        {dayDate ? dateFormatters.dayLongFmt.format(dayDate) : dk}
-                      </span>
-                      {isTodayPop ? (
-                        <span className="shrink-0 rounded-full bg-blue-600 px-1.5 py-0.5 font-medium text-[9px] text-white">
-                          {translate("schedule.calendar.today")}
+            {yearDayPopover &&
+              (() => {
+                const dk = yearDayPopover.dateKey;
+                const p = parseDateKey(dk);
+                const dayDate = p ? new Date(Date.UTC(p.year, p.month - 1, p.day)) : null;
+                const dayOccs = yearTrackColumns[0]?.dayOccurrences.get(dk) ?? [];
+                const isTodayPop = dk === todayKey;
+                return (
+                  <div
+                    data-year-day-popover="true"
+                    data-no-calendar-swipe="true"
+                    style={{ left: `${yearDayPopover.left}px`, top: `${yearDayPopover.top}px` }}
+                    className="fixed z-40 flex w-[304px] max-h-[330px] flex-col overflow-hidden rounded-xl border bg-popover/98 text-popover-foreground shadow-xl ring-1 ring-border/60 backdrop-blur-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2 border-b px-3 py-2.5">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <span className="truncate font-semibold text-xs">
+                          {dayDate ? dateFormatters.dayLongFmt.format(dayDate) : dk}
                         </span>
-                      ) : null}
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      {dayOccs.length > 0 ? (
-                        <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground tabular-nums">
-                          {translate("schedule.calendar.monthSchedulesCount", { count: dayOccs.length })}
-                        </span>
-                      ) : null}
-                      <Button
-                        type="button"
-                        size="icon-xs"
-                        variant="ghost"
-                        className="size-6"
-                        onClick={() => setYearDayPopover(null)}
-                      >
-                        <XIcon className="size-3.5" />
-                      </Button>
-                    </div>
-                  </div>
-
-                  <div className="min-h-0 flex-1 overflow-y-auto p-2">
-                    {dayOccs.length === 0 ? (
-                      <div className="py-6 text-center text-muted-foreground text-xs">
-                        {translate("schedule.year.dayEmpty")}
+                        {isTodayPop ? (
+                          <span className="shrink-0 rounded-full bg-blue-600 px-1.5 py-0.5 font-medium text-[9px] text-white">
+                            {translate("schedule.calendar.today")}
+                          </span>
+                        ) : null}
                       </div>
-                    ) : (
-                      <div className="space-y-1">
-                        {dayOccs.map((occ) => {
-                          const st = STATUS_STYLE[occ.schedule.status] ?? STATUS_STYLE.waiting;
-                          return (
-                            <button
-                              key={occ.id}
-                              type="button"
-                              onClick={() => {
-                                setYearDayPopover(null);
-                                setPopoverTimelineOpen(false);
-                                setSelectedOccurrence(occ);
-                              }}
-                              className="flex w-full items-center gap-2 rounded-lg border border-transparent px-2 py-1.5 text-left transition-colors hover:border-border/70 hover:bg-muted/50"
-                            >
-                              <span className={cn("size-2 shrink-0 rounded-full", st.dot)} />
-                              <div className="min-w-0 flex-1">
-                                <div className="truncate font-medium text-xs leading-tight">{occ.schedule.name}</div>
-                                <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground tabular-nums">
-                                  <span>{occ.displayTimeRange}</span>
-                                  <span>·</span>
-                                  <span className="truncate">{statusText(occ.schedule)}</span>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {dayOccs.length > 0 ? (
+                          <span className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground tabular-nums">
+                            {translate("schedule.calendar.monthSchedulesCount", { count: dayOccs.length })}
+                          </span>
+                        ) : null}
+                        <Button
+                          type="button"
+                          size="icon-xs"
+                          variant="ghost"
+                          className="size-6"
+                          onClick={() => setYearDayPopover(null)}
+                        >
+                          <XIcon className="size-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+
+                    <div className="min-h-0 flex-1 overflow-y-auto p-2">
+                      {dayOccs.length === 0 ? (
+                        <div className="py-6 text-center text-muted-foreground text-xs">
+                          {translate("schedule.year.dayEmpty")}
+                        </div>
+                      ) : (
+                        <div className="space-y-1">
+                          {dayOccs.map((occ) => {
+                            const st = STATUS_STYLE[occ.schedule.status] ?? STATUS_STYLE.waiting;
+                            return (
+                              <button
+                                key={occ.id}
+                                type="button"
+                                onClick={() => {
+                                  setYearDayPopover(null);
+                                  setPopoverTimelineOpen(false);
+                                  setSelectedOccurrence(occ);
+                                }}
+                                className="flex w-full items-center gap-2 rounded-lg border border-transparent px-2 py-1.5 text-left transition-colors hover:border-border/70 hover:bg-muted/50"
+                              >
+                                <span className={cn("size-2 shrink-0 rounded-full", st.dot)} />
+                                <div className="min-w-0 flex-1">
+                                  <div className="truncate font-medium text-xs leading-tight">{occ.schedule.name}</div>
+                                  <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground tabular-nums">
+                                    <span>{occ.displayTimeRange}</span>
+                                    <span>·</span>
+                                    <span className="truncate">{statusText(occ.schedule)}</span>
+                                  </div>
                                 </div>
-                              </div>
-                              <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/60" />
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
+                                <ChevronRight className="size-3.5 shrink-0 text-muted-foreground/60" />
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
 
-                  <div className="flex items-center justify-between gap-1.5 border-t bg-muted/20 px-2.5 py-2">
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center justify-between gap-1.5 border-t bg-muted/20 px-2.5 py-2">
+                      <div className="flex items-center gap-1">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          className="h-6 px-2 text-[11px]"
+                          onClick={() => {
+                            setYearDayPopover(null);
+                            jumpToDateKey(dk);
+                            selectViewMode("day");
+                          }}
+                        >
+                          {translate("schedule.year.openDayView")}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="outline"
+                          className="h-6 px-2 text-[11px]"
+                          onClick={() => {
+                            setYearDayPopover(null);
+                            jumpToDateKey(dk);
+                            selectViewMode("month");
+                          }}
+                        >
+                          {translate("schedule.year.openMonthView")}
+                        </Button>
+                      </div>
                       <Button
                         type="button"
                         size="xs"
-                        variant="outline"
-                        className="h-6 px-2 text-[11px]"
+                        className="h-6 rounded-full bg-blue-600 px-2.5 text-[11px] text-white hover:bg-blue-700"
                         onClick={() => {
                           setYearDayPopover(null);
-                          jumpToDateKey(dk);
-                          selectViewMode("day");
+                          onCreateAtSlot(dk, 9 * 60, 10 * 60);
                         }}
                       >
-                        {translate("schedule.year.openDayView")}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="xs"
-                        variant="outline"
-                        className="h-6 px-2 text-[11px]"
-                        onClick={() => {
-                          setYearDayPopover(null);
-                          jumpToDateKey(dk);
-                          selectViewMode("month");
-                        }}
-                      >
-                        {translate("schedule.year.openMonthView")}
+                        <Plus className="mr-0.5 size-3" />
+                        {translate("schedule.year.quickCreate")}
                       </Button>
                     </div>
-                    <Button
-                      type="button"
-                      size="xs"
-                      className="h-6 rounded-full bg-blue-600 px-2.5 text-[11px] text-white hover:bg-blue-700"
-                      onClick={() => {
-                        setYearDayPopover(null);
-                        onCreateAtSlot(dk, 9 * 60, 10 * 60);
-                      }}
-                    >
-                      <Plus className="mr-0.5 size-3" />
-                      {translate("schedule.year.quickCreate")}
-                    </Button>
                   </div>
-                </div>
-              );
-            })()}
+                );
+              })()}
           </div>
         ) : viewMode === "month" ? (
           <MonthSwimlaneView
@@ -2509,7 +2521,9 @@ export function ScheduleCalendarWorkspace({
                         key={dk}
                         className="flex items-center justify-center gap-1.5 border-r py-1.5 text-sm last:border-r-0"
                       >
-                        <span className={cn("text-xs", isToday ? "font-semibold text-blue-600" : "text-muted-foreground")}>
+                        <span
+                          className={cn("text-xs", isToday ? "font-semibold text-blue-600" : "text-muted-foreground")}
+                        >
                           {wdShort}
                         </span>
                         <button
@@ -2538,10 +2552,7 @@ export function ScheduleCalendarWorkspace({
             </div>
 
             {/* All-day / Continuous strip */}
-            <div
-              className="grid shrink-0 border-b bg-muted/10"
-              style={{ gridTemplateColumns: "64px minmax(0, 1fr)" }}
-            >
+            <div className="grid shrink-0 border-b bg-muted/10" style={{ gridTemplateColumns: "64px minmax(0, 1fr)" }}>
               <div className="flex items-center justify-end border-r px-1.5 py-1 text-[10px] whitespace-nowrap text-muted-foreground">
                 {translate("schedule.calendar.allDayShort")}
               </div>
@@ -2622,378 +2633,389 @@ export function ScheduleCalendarWorkspace({
                     className="relative grid h-full will-change-transform"
                     style={timeGridTrackStyle}
                   >
-                  {timeGridDateKeys.map((dk, colIdx) => {
-                    const visibleIdx = colIdx - timeGridBufferCols;
-                    const isToday = dk === todayKey;
-                    const dayTimed = timedByDate.get(dk) ?? [];
-                    const positioned = layoutDayTimedEvents(dayTimed);
+                    {timeGridDateKeys.map((dk, colIdx) => {
+                      const visibleIdx = colIdx - timeGridBufferCols;
+                      const isToday = dk === todayKey;
+                      const dayTimed = timedByDate.get(dk) ?? [];
+                      const positioned = layoutDayTimedEvents(dayTimed);
 
-                    return (
-                      <div key={dk} className="relative border-r last:border-r-0">
-                        {/* Hourly clickable background slots */}
-                        {Array.from({ length: 24 }, (_, hour) => (
-                          <div
-                            key={hour}
-                            onClick={() => {
-                              if (expandedOccId) {
-                                setExpandedOccId(null);
-                                return;
-                              }
-                              onCreateAtSlot(dk, hour * 60, Math.min(1440, (hour + 1) * 60));
-                            }}
-                            className="cursor-crosshair border-b border-border/50 transition-colors hover:bg-blue-50/40 dark:hover:bg-blue-950/20"
-                            style={{ height: `${HOUR_HEIGHT}px` }}
-                          />
-                        ))}
-
-                        {/* Red Current-Time Line with Leading Dot on Today */}
-                        {isToday ? (
-                          <div
-                            title={translate("schedule.calendar.currentTimeTooltip", { time: liveClockStr })}
-                            className="pointer-events-none absolute inset-x-0 z-20 flex items-center"
-                            style={{ top: `${(nowMinutes / 60) * HOUR_HEIGHT}px` }}
-                          >
-                            <span className="-ml-1 size-2 rounded-full bg-rose-500" />
-                            <div className="h-[1.5px] flex-1 bg-rose-500" />
-                          </div>
-                        ) : null}
-
-                        {/* Timed Event Blocks */}
-                        {positioned.map((ev) => {
-                          const isBeingDragged = dragState?.occurrence.id === ev.id;
-                          if (isBeingDragged && dragState.previewDateKey !== dk) {
-                            return null;
-                          }
-                          const startM = isBeingDragged ? dragState.previewStartMin : ev.startMin;
-                          const endM = isBeingDragged ? dragState.previewEndMin : ev.endMin;
-                          const topPx = (startM / 60) * HOUR_HEIGHT;
-                          const baseHeightPx = Math.max(22, ((endM - startM) / 60) * HOUR_HEIGHT - 2);
-                          const widthPct = 100 / ev.colCount;
-                          const leftPct = ev.col * widthPct;
-                          const st = STATUS_STYLE[ev.schedule.status] ?? STATUS_STYLE.waiting;
-                          const canDrag = !ev.isContinuedFromPrev && !ev.isContinuesToNext;
-
-                          const isExpanded = expandedOccId === ev.id;
-                          const isPullingThis = expandDrag?.occId === ev.id;
-                          const pullExtra =
-                            isPullingThis && !expandDrag.wasExpanded
-                              ? Math.max(0, Math.min(220, expandDrag.deltaY))
-                              : 0;
-                          const pullShrink =
-                            isPullingThis && expandDrag.wasExpanded
-                              ? Math.max(0, Math.min(180, -expandDrag.deltaY))
-                              : 0;
-                          const showInlineDetails = isExpanded || pullExtra >= 18;
-                          const nearGridBottom = topPx + 220 > 24 * HOUR_HEIGHT;
-                          const cardHeightPx = isPullingThis
-                            ? expandDrag.wasExpanded
-                              ? Math.max(baseHeightPx, 210 - pullShrink)
-                              : baseHeightPx + pullExtra
-                            : baseHeightPx;
-                          const durationMins = Math.max(0, ev.endMin - ev.startMin);
-                          const linkedTasks = ev.schedule.task_ids.map((id) => ({ id, task: taskById.get(id) }));
-
-                          const anchorRight = timeGridVisibleCols > 1 && visibleIdx >= timeGridVisibleCols - 2;
-                          const cardStyle: React.CSSProperties = showInlineDetails
-                            ? {
-                                ...(nearGridBottom && isExpanded && !isPullingThis
-                                  ? { bottom: "4px" }
-                                  : { top: `${topPx}px` }),
-                                ...(isPullingThis
-                                  ? { height: `${cardHeightPx}px` }
-                                  : { minHeight: `${Math.max(baseHeightPx, 176)}px`, maxHeight: "300px" }),
-                                ...(anchorRight
-                                  ? { right: "2px" }
-                                  : { left: ev.colCount > 1 ? "2px" : `calc(${leftPct}% + 2px)` }),
-                                width: ev.colCount > 1 ? "calc(100% - 4px)" : `calc(${widthPct}% - 4px)`,
-                                minWidth: "220px",
-                              }
-                            : {
-                                top: `${topPx}px`,
-                                height: `${cardHeightPx}px`,
-                                left: `calc(${leftPct}% + 2px)`,
-                                width: `calc(${widthPct}% - 4px)`,
-                              };
-
-                          return (
+                      return (
+                        <div key={dk} className="relative border-r last:border-r-0">
+                          {/* Hourly clickable background slots */}
+                          {Array.from({ length: 24 }, (_, hour) => (
                             <div
-                              key={ev.id}
-                              data-calendar-event="true"
-                              onPointerDown={(e) => {
-                                if (e.button !== 0) return;
-                                e.stopPropagation();
-                                if (showInlineDetails) return;
-                                if (!canDrag) {
-                                  setPopoverTimelineOpen(false);
-                                  setSelectedOccurrence(ev);
+                              key={hour}
+                              onClick={() => {
+                                if (expandedOccId) {
+                                  setExpandedOccId(null);
                                   return;
                                 }
-                                setDragState({
-                                  occurrence: ev,
-                                  originClientX: e.clientX,
-                                  originClientY: e.clientY,
-                                  originDayIndex: colIdx,
-                                  previewDateKey: dk,
-                                  previewStartMin: ev.startMin,
-                                  previewEndMin: ev.endMin,
-                                  moved: false,
-                                });
+                                onCreateAtSlot(dk, hour * 60, Math.min(1440, (hour + 1) * 60));
                               }}
-                              title={showInlineDetails ? undefined : `${ev.schedule.name} · ${ev.displayTimeRange}`}
-                              style={cardStyle}
-                              className={cn(
-                                "group absolute flex select-none flex-col overflow-hidden rounded-md border text-left shadow-[0_1px_2px_rgba(0,0,0,0.04)]",
-                                showInlineDetails
-                                  ? "z-30 bg-popover/98 px-2.5 pt-2 pb-4 text-popover-foreground shadow-lg ring-1 ring-border/80 backdrop-blur-xs"
-                                  : cn(
-                                      "z-10 transition-shadow",
-                                      cardHeightPx < 30 ? "justify-center px-1.5 py-0" : "px-2 pt-1 pb-2.5",
-                                      st.card,
-                                      canDrag ? "cursor-grab active:cursor-grabbing" : "cursor-pointer",
-                                    ),
-                                selectedOccurrence?.id === ev.id && st.cardSelected,
-                                isBeingDragged && "z-30 shadow-lg opacity-95",
-                              )}
+                              className="cursor-crosshair border-b border-border/50 transition-colors hover:bg-blue-50/40 dark:hover:bg-blue-950/20"
+                              style={{ height: `${HOUR_HEIGHT}px` }}
+                            />
+                          ))}
+
+                          {/* Red Current-Time Line with Leading Dot on Today */}
+                          {isToday ? (
+                            <div
+                              title={translate("schedule.calendar.currentTimeTooltip", { time: liveClockStr })}
+                              className="pointer-events-none absolute inset-x-0 z-20 flex items-center"
+                              style={{ top: `${(nowMinutes / 60) * HOUR_HEIGHT}px` }}
                             >
-                              {showInlineDetails ? (
-                                <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pr-0.5 text-[11px]">
-                                  {/* Header: status + full title */}
-                                  <div className="flex items-start justify-between gap-1.5">
-                                    <div className="min-w-0">
-                                      <div className="flex items-center gap-1.5">
-                                        <span className={cn("size-2 shrink-0 rounded-full", st.dot)} />
-                                        <span className="font-semibold text-xs leading-snug break-words">
-                                          {ev.schedule.name}
-                                        </span>
-                                      </div>
-                                    </div>
-                                    <Badge variant="outline" className={cn("h-4 shrink-0 px-1.5 text-[10px]", st.pill)}>
-                                      {statusText(ev.schedule)}
-                                    </Badge>
-                                  </div>
+                              <span className="-ml-1 size-2 rounded-full bg-rose-500" />
+                              <div className="h-[1.5px] flex-1 bg-rose-500" />
+                            </div>
+                          ) : null}
 
-                                  {/* Time window, duration & rule */}
-                                  <div className="flex flex-wrap items-center gap-1 font-mono text-[10px] text-muted-foreground">
-                                    <span>{ev.displayTimeRange}</span>
-                                    {durationMins > 0 ? (
-                                      <span>· {formatDurationBadge(durationMins, translate)}</span>
-                                    ) : null}
-                                  </div>
-                                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
-                                    <span>{windowLabel(ev.schedule)}</span>
-                                    <span>·</span>
-                                    <span>{timezoneLabel(ev.schedule)}</span>
-                                  </div>
+                          {/* Timed Event Blocks */}
+                          {positioned.map((ev) => {
+                            const isBeingDragged = dragState?.occurrence.id === ev.id;
+                            if (isBeingDragged && dragState.previewDateKey !== dk) {
+                              return null;
+                            }
+                            const startM = isBeingDragged ? dragState.previewStartMin : ev.startMin;
+                            const endM = isBeingDragged ? dragState.previewEndMin : ev.endMin;
+                            const topPx = (startM / 60) * HOUR_HEIGHT;
+                            const baseHeightPx = Math.max(22, ((endM - startM) / 60) * HOUR_HEIGHT - 2);
+                            const widthPct = 100 / ev.colCount;
+                            const leftPct = ev.col * widthPct;
+                            const st = STATUS_STYLE[ev.schedule.status] ?? STATUS_STYLE.waiting;
+                            const canDrag = !ev.isContinuedFromPrev && !ev.isContinuesToNext;
 
-                                  {/* Proxy route if configured */}
-                                  {ev.schedule.proxy_mode && ev.schedule.proxy_mode !== "inherit" ? (
-                                    <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
-                                      <RouteIcon className="size-3 shrink-0" />
-                                      <span className="truncate font-mono">
-                                        {formatProxyRouteSummary(
-                                          {
-                                            mode: ev.schedule.proxy_mode,
-                                            proxy_pool_id: ev.schedule.proxy_pool_id,
-                                            proxy_url: ev.schedule.proxy_url,
-                                            effective_proxy: ev.schedule.effective_proxy,
-                                          },
-                                          isEn,
-                                          proxyPool,
-                                        )}
-                                      </span>
-                                    </div>
-                                  ) : null}
+                            const isExpanded = expandedOccId === ev.id;
+                            const isPullingThis = expandDrag?.occId === ev.id;
+                            const pullExtra =
+                              isPullingThis && !expandDrag.wasExpanded
+                                ? Math.max(0, Math.min(220, expandDrag.deltaY))
+                                : 0;
+                            const pullShrink =
+                              isPullingThis && expandDrag.wasExpanded
+                                ? Math.max(0, Math.min(180, -expandDrag.deltaY))
+                                : 0;
+                            const showInlineDetails = isExpanded || pullExtra >= 18;
+                            const nearGridBottom = topPx + 220 > 24 * HOUR_HEIGHT;
+                            const cardHeightPx = isPullingThis
+                              ? expandDrag.wasExpanded
+                                ? Math.max(baseHeightPx, 210 - pullShrink)
+                                : baseHeightPx + pullExtra
+                              : baseHeightPx;
+                            const durationMins = Math.max(0, ev.endMin - ev.startMin);
+                            const linkedTasks = ev.schedule.task_ids.map((id) => ({ id, task: taskById.get(id) }));
 
-                                  {/* Remark */}
-                                  {ev.schedule.remark ? (
-                                    <p className="rounded bg-muted/40 px-1.5 py-1 text-[10px] leading-relaxed text-muted-foreground">
-                                      {ev.schedule.remark}
-                                    </p>
-                                  ) : null}
-
-                                  {/* Linked tasks */}
-                                  <div className="space-y-0.5 border-t pt-1">
-                                    <div className="flex items-center gap-1 text-[10px] font-medium text-muted-foreground">
-                                      <ListChecksIcon className="size-3" />
-                                      <span>
-                                        {linkedTasks.length > 0
-                                          ? translate("schedule.calendar.boundTasksCount", { count: linkedTasks.length })
-                                          : translate("schedule.calendar.noBoundTasks")}
-                                      </span>
-                                    </div>
-                                    {linkedTasks.length > 0 ? (
-                                      <div className="space-y-0.5">
-                                        {linkedTasks.slice(0, 4).map(({ id, task }) => (
-                                          <Link
-                                            key={id}
-                                            href={`/function/tasks/detail?id=${encodeURIComponent(String(id))}`}
-                                            onPointerDown={(e) => e.stopPropagation()}
-                                            className="flex items-center justify-between gap-1 rounded px-1 py-0.5 text-[10px] hover:bg-muted"
-                                          >
-                                            <span className="truncate font-medium">
-                                              #{id} {task?.name?.trim() || task?.description || ""}
-                                            </span>
-                                            {task?.status ? (
-                                              <span className="shrink-0 text-[9px] text-muted-foreground">
-                                                {task.status}
-                                              </span>
-                                            ) : null}
-                                          </Link>
-                                        ))}
-                                      </div>
-                                    ) : null}
-                                  </div>
-
-                                  {/* Quick inline actions */}
-                                  <div
-                                    className="mt-auto flex flex-wrap items-center gap-1 border-t pt-1.5"
-                                    onPointerDown={(e) => e.stopPropagation()}
-                                  >
-                                    <Button
-                                      type="button"
-                                      size="xs"
-                                      className="h-6 rounded-full bg-blue-600 px-2 text-[10px] text-white hover:bg-blue-700"
-                                      onClick={() => void onAction(ev.schedule.id, "run")}
-                                    >
-                                      <Zap className="mr-0.5 size-3" />
-                                      {translate("schedule.runNow")}
-                                    </Button>
-                                    <Button
-                                      type="button"
-                                      size="xs"
-                                      variant="outline"
-                                      className="h-6 rounded-full px-2 text-[10px]"
-                                      onClick={() =>
-                                        void onAction(ev.schedule.id, ev.schedule.enabled ? "pause" : "resume")
-                                      }
-                                    >
-                                      {ev.schedule.enabled ? (
-                                        <Pause className="mr-0.5 size-3" />
-                                      ) : (
-                                        <Play className="mr-0.5 size-3" />
-                                      )}
-                                      {ev.schedule.enabled ? translate("schedule.pause") : translate("schedule.enable")}
-                                    </Button>
-                                    <Button
-                                      type="button"
-                                      size="xs"
-                                      variant="ghost"
-                                      className="h-6 px-1.5 text-[10px]"
-                                      onClick={() => {
-                                        setExpandedOccId(null);
-                                        onEdit(ev.schedule);
-                                      }}
-                                    >
-                                      <PencilIcon className="mr-0.5 size-3" />
-                                      {translate("schedule.edit")}
-                                    </Button>
-                                    <Button
-                                      type="button"
-                                      size="xs"
-                                      variant="ghost"
-                                      className="ml-auto h-6 px-1.5 text-[10px] text-muted-foreground"
-                                      onClick={() => {
-                                        setExpandedOccId(null);
-                                        setPopoverTimelineOpen(false);
-                                        setSelectedOccurrence(ev);
-                                      }}
-                                    >
-                                      <HistoryIcon className="mr-0.5 size-3" />
-                                      {translate("schedule.calendar.fullDetails")}
-                                    </Button>
-                                  </div>
-                                </div>
-                              ) : (
-                                <>
-                                  {cardHeightPx < 30 ? (
-                                    <div className="flex min-w-0 items-center gap-1 text-[11px] leading-tight">
-                                      <span className="truncate font-semibold">{ev.schedule.name}</span>
-                                      <span className="ml-auto shrink-0 font-mono text-[9px] opacity-75">
-                                        {isBeingDragged ? formatMinutesAsClock(startM) : ev.schedule.start_time.slice(0, 5)}
-                                      </span>
-                                    </div>
-                                  ) : (
-                                    <>
-                                      <div className="truncate font-semibold text-xs leading-tight">{ev.schedule.name}</div>
-                                      <div className="truncate font-mono text-[10px] opacity-80">
-                                        {isBeingDragged
-                                          ? `${formatMinutesAsClock(startM)} - ${formatMinutesAsClock(endM)}`
-                                          : ev.displayTimeRange}
-                                      </div>
-                                    </>
-                                  )}
-                                  {cardHeightPx >= 52 && ev.schedule.task_ids.length > 0 ? (
-                                    <div className="mt-auto truncate text-[10px] opacity-75">
-                                      {ev.schedule.task_ids.map((id) => `#${id}`).join(", ")}
-                                    </div>
-                                  ) : null}
-                                </>
-                              )}
-
-                              {/* Bottom pull-to-expand / collapse handle (inspect details without editing time) */}
-                              <div
-                                role="button"
-                                tabIndex={-1}
-                                aria-expanded={showInlineDetails}
-                                title={
-                                  showInlineDetails
-                                    ? translate("schedule.calendar.collapseDetails")
-                                    : translate("schedule.calendar.expandDetails")
+                            const anchorRight = timeGridVisibleCols > 1 && visibleIdx >= timeGridVisibleCols - 2;
+                            const cardStyle: React.CSSProperties = showInlineDetails
+                              ? {
+                                  ...(nearGridBottom && isExpanded && !isPullingThis
+                                    ? { bottom: "4px" }
+                                    : { top: `${topPx}px` }),
+                                  ...(isPullingThis
+                                    ? { height: `${cardHeightPx}px` }
+                                    : { minHeight: `${Math.max(baseHeightPx, 176)}px`, maxHeight: "300px" }),
+                                  ...(anchorRight
+                                    ? { right: "2px" }
+                                    : { left: ev.colCount > 1 ? "2px" : `calc(${leftPct}% + 2px)` }),
+                                  width: ev.colCount > 1 ? "calc(100% - 4px)" : `calc(${widthPct}% - 4px)`,
+                                  minWidth: "220px",
                                 }
+                              : {
+                                  top: `${topPx}px`,
+                                  height: `${cardHeightPx}px`,
+                                  left: `calc(${leftPct}% + 2px)`,
+                                  width: `calc(${widthPct}% - 4px)`,
+                                };
+
+                            return (
+                              <div
+                                key={ev.id}
+                                data-calendar-event="true"
                                 onPointerDown={(e) => {
                                   if (e.button !== 0) return;
                                   e.stopPropagation();
-                                  setExpandDrag({
-                                    occId: ev.id,
-                                    originY: e.clientY,
-                                    deltaY: 0,
-                                    wasExpanded: isExpanded,
+                                  if (showInlineDetails) return;
+                                  if (!canDrag) {
+                                    setPopoverTimelineOpen(false);
+                                    setSelectedOccurrence(ev);
+                                    return;
+                                  }
+                                  setDragState({
+                                    occurrence: ev,
+                                    originClientX: e.clientX,
+                                    originClientY: e.clientY,
+                                    originDayIndex: colIdx,
+                                    previewDateKey: dk,
+                                    previewStartMin: ev.startMin,
+                                    previewEndMin: ev.endMin,
+                                    moved: false,
                                   });
                                 }}
+                                title={showInlineDetails ? undefined : `${ev.schedule.name} · ${ev.displayTimeRange}`}
+                                style={cardStyle}
                                 className={cn(
-                                  "absolute inset-x-0 bottom-0 flex h-3.5 cursor-ns-resize items-center justify-center gap-1 transition-opacity",
+                                  "group absolute flex select-none flex-col overflow-hidden rounded-md border text-left shadow-[0_1px_2px_rgba(0,0,0,0.04)]",
                                   showInlineDetails
-                                    ? "border-t bg-muted/40 opacity-100 hover:bg-muted/70"
-                                    : "opacity-45 group-hover:opacity-100",
+                                    ? "z-30 bg-popover/98 px-2.5 pt-2 pb-4 text-popover-foreground shadow-lg ring-1 ring-border/80 backdrop-blur-xs"
+                                    : cn(
+                                        "z-10 transition-shadow",
+                                        cardHeightPx < 30 ? "justify-center px-1.5 py-0" : "px-2 pt-1 pb-2.5",
+                                        st.card,
+                                        canDrag ? "cursor-grab active:cursor-grabbing" : "cursor-pointer",
+                                      ),
+                                  selectedOccurrence?.id === ev.id && st.cardSelected,
+                                  isBeingDragged && "z-30 shadow-lg opacity-95",
                                 )}
                               >
-                                <span className="h-0.5 w-6 rounded-full bg-current opacity-50" />
                                 {showInlineDetails ? (
-                                  <ChevronUp className="size-2.5 opacity-60" />
+                                  <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pr-0.5 text-[11px]">
+                                    {/* Header: status + full title */}
+                                    <div className="flex items-start justify-between gap-1.5">
+                                      <div className="min-w-0">
+                                        <div className="flex items-center gap-1.5">
+                                          <span className={cn("size-2 shrink-0 rounded-full", st.dot)} />
+                                          <span className="font-semibold text-xs leading-snug break-words">
+                                            {ev.schedule.name}
+                                          </span>
+                                        </div>
+                                      </div>
+                                      <Badge
+                                        variant="outline"
+                                        className={cn("h-4 shrink-0 px-1.5 text-[10px]", st.pill)}
+                                      >
+                                        {statusText(ev.schedule)}
+                                      </Badge>
+                                    </div>
+
+                                    {/* Time window, duration & rule */}
+                                    <div className="flex flex-wrap items-center gap-1 font-mono text-[10px] text-muted-foreground">
+                                      <span>{ev.displayTimeRange}</span>
+                                      {durationMins > 0 ? (
+                                        <span>· {formatDurationBadge(durationMins, translate)}</span>
+                                      ) : null}
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
+                                      <span>{windowLabel(ev.schedule)}</span>
+                                      <span>·</span>
+                                      <span>{timezoneLabel(ev.schedule)}</span>
+                                    </div>
+
+                                    {/* Proxy route if configured */}
+                                    {ev.schedule.proxy_mode && ev.schedule.proxy_mode !== "inherit" ? (
+                                      <div className="flex items-center gap-1 text-[10px] text-muted-foreground">
+                                        <RouteIcon className="size-3 shrink-0" />
+                                        <span className="truncate font-mono">
+                                          {formatProxyRouteSummary(
+                                            {
+                                              mode: ev.schedule.proxy_mode,
+                                              proxy_pool_id: ev.schedule.proxy_pool_id,
+                                              proxy_url: ev.schedule.proxy_url,
+                                              effective_proxy: ev.schedule.effective_proxy,
+                                            },
+                                            isEn,
+                                            proxyPool,
+                                          )}
+                                        </span>
+                                      </div>
+                                    ) : null}
+
+                                    {/* Remark */}
+                                    {ev.schedule.remark ? (
+                                      <p className="rounded bg-muted/40 px-1.5 py-1 text-[10px] leading-relaxed text-muted-foreground">
+                                        {ev.schedule.remark}
+                                      </p>
+                                    ) : null}
+
+                                    {/* Linked tasks */}
+                                    <div className="space-y-0.5 border-t pt-1">
+                                      <div className="flex items-center gap-1 text-[10px] font-medium text-muted-foreground">
+                                        <ListChecksIcon className="size-3" />
+                                        <span>
+                                          {linkedTasks.length > 0
+                                            ? translate("schedule.calendar.boundTasksCount", {
+                                                count: linkedTasks.length,
+                                              })
+                                            : translate("schedule.calendar.noBoundTasks")}
+                                        </span>
+                                      </div>
+                                      {linkedTasks.length > 0 ? (
+                                        <div className="space-y-0.5">
+                                          {linkedTasks.slice(0, 4).map(({ id, task }) => (
+                                            <Link
+                                              key={id}
+                                              href={functionHref(
+                                                `/function/tasks/detail?id=${encodeURIComponent(String(id))}`,
+                                              )}
+                                              onPointerDown={(e) => e.stopPropagation()}
+                                              className="flex items-center justify-between gap-1 rounded px-1 py-0.5 text-[10px] hover:bg-muted"
+                                            >
+                                              <span className="truncate font-medium">
+                                                #{id} {task?.name?.trim() || task?.description || ""}
+                                              </span>
+                                              {task?.status ? (
+                                                <span className="shrink-0 text-[9px] text-muted-foreground">
+                                                  {task.status}
+                                                </span>
+                                              ) : null}
+                                            </Link>
+                                          ))}
+                                        </div>
+                                      ) : null}
+                                    </div>
+
+                                    {/* Quick inline actions */}
+                                    <div
+                                      className="mt-auto flex flex-wrap items-center gap-1 border-t pt-1.5"
+                                      onPointerDown={(e) => e.stopPropagation()}
+                                    >
+                                      <Button
+                                        type="button"
+                                        size="xs"
+                                        className="h-6 rounded-full bg-blue-600 px-2 text-[10px] text-white hover:bg-blue-700"
+                                        onClick={() => void onAction(ev.schedule.id, "run")}
+                                      >
+                                        <Zap className="mr-0.5 size-3" />
+                                        {translate("schedule.runNow")}
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        size="xs"
+                                        variant="outline"
+                                        className="h-6 rounded-full px-2 text-[10px]"
+                                        onClick={() =>
+                                          void onAction(ev.schedule.id, ev.schedule.enabled ? "pause" : "resume")
+                                        }
+                                      >
+                                        {ev.schedule.enabled ? (
+                                          <Pause className="mr-0.5 size-3" />
+                                        ) : (
+                                          <Play className="mr-0.5 size-3" />
+                                        )}
+                                        {ev.schedule.enabled
+                                          ? translate("schedule.pause")
+                                          : translate("schedule.enable")}
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        size="xs"
+                                        variant="ghost"
+                                        className="h-6 px-1.5 text-[10px]"
+                                        onClick={() => {
+                                          setExpandedOccId(null);
+                                          onEdit(ev.schedule);
+                                        }}
+                                      >
+                                        <PencilIcon className="mr-0.5 size-3" />
+                                        {translate("schedule.edit")}
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        size="xs"
+                                        variant="ghost"
+                                        className="ml-auto h-6 px-1.5 text-[10px] text-muted-foreground"
+                                        onClick={() => {
+                                          setExpandedOccId(null);
+                                          setPopoverTimelineOpen(false);
+                                          setSelectedOccurrence(ev);
+                                        }}
+                                      >
+                                        <HistoryIcon className="mr-0.5 size-3" />
+                                        {translate("schedule.calendar.fullDetails")}
+                                      </Button>
+                                    </div>
+                                  </div>
                                 ) : (
-                                  <ChevronDown className="hidden size-2.5 opacity-60 group-hover:block" />
+                                  <>
+                                    {cardHeightPx < 30 ? (
+                                      <div className="flex min-w-0 items-center gap-1 text-[11px] leading-tight">
+                                        <span className="truncate font-semibold">{ev.schedule.name}</span>
+                                        <span className="ml-auto shrink-0 font-mono text-[9px] opacity-75">
+                                          {isBeingDragged
+                                            ? formatMinutesAsClock(startM)
+                                            : ev.schedule.start_time.slice(0, 5)}
+                                        </span>
+                                      </div>
+                                    ) : (
+                                      <>
+                                        <div className="truncate font-semibold text-xs leading-tight">
+                                          {ev.schedule.name}
+                                        </div>
+                                        <div className="truncate font-mono text-[10px] opacity-80">
+                                          {isBeingDragged
+                                            ? `${formatMinutesAsClock(startM)} - ${formatMinutesAsClock(endM)}`
+                                            : ev.displayTimeRange}
+                                        </div>
+                                      </>
+                                    )}
+                                    {cardHeightPx >= 52 && ev.schedule.task_ids.length > 0 ? (
+                                      <div className="mt-auto truncate text-[10px] opacity-75">
+                                        {ev.schedule.task_ids.map((id) => `#${id}`).join(", ")}
+                                      </div>
+                                    ) : null}
+                                  </>
                                 )}
+
+                                {/* Bottom pull-to-expand / collapse handle (inspect details without editing time) */}
+                                <div
+                                  role="button"
+                                  tabIndex={-1}
+                                  aria-expanded={showInlineDetails}
+                                  title={
+                                    showInlineDetails
+                                      ? translate("schedule.calendar.collapseDetails")
+                                      : translate("schedule.calendar.expandDetails")
+                                  }
+                                  onPointerDown={(e) => {
+                                    if (e.button !== 0) return;
+                                    e.stopPropagation();
+                                    setExpandDrag({
+                                      occId: ev.id,
+                                      originY: e.clientY,
+                                      deltaY: 0,
+                                      wasExpanded: isExpanded,
+                                    });
+                                  }}
+                                  className={cn(
+                                    "absolute inset-x-0 bottom-0 flex h-3.5 cursor-ns-resize items-center justify-center gap-1 transition-opacity",
+                                    showInlineDetails
+                                      ? "border-t bg-muted/40 opacity-100 hover:bg-muted/70"
+                                      : "opacity-45 group-hover:opacity-100",
+                                  )}
+                                >
+                                  <span className="h-0.5 w-6 rounded-full bg-current opacity-50" />
+                                  {showInlineDetails ? (
+                                    <ChevronUp className="size-2.5 opacity-60" />
+                                  ) : (
+                                    <ChevronDown className="hidden size-2.5 opacity-60 group-hover:block" />
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+
+                          {/* Render drag ghost when dragged into another column */}
+                          {dragState && dragState.previewDateKey === dk && dragState.occurrence.dateKey !== dk ? (
+                            <div
+                              style={{
+                                top: `${(dragState.previewStartMin / 60) * HOUR_HEIGHT}px`,
+                                height: `${Math.max(20, ((dragState.previewEndMin - dragState.previewStartMin) / 60) * HOUR_HEIGHT - 2)}px`,
+                              }}
+                              className={cn(
+                                "pointer-events-none absolute inset-x-1 z-30 overflow-hidden rounded-md border px-2 py-1 shadow-lg",
+                                (STATUS_STYLE[dragState.occurrence.schedule.status] ?? STATUS_STYLE.waiting).card,
+                              )}
+                            >
+                              <div className="truncate font-semibold text-xs leading-tight">
+                                {dragState.occurrence.schedule.name}
+                              </div>
+                              <div className="font-mono text-[10px] opacity-80">
+                                {formatMinutesAsClock(dragState.previewStartMin)} -{" "}
+                                {formatMinutesAsClock(dragState.previewEndMin)}
                               </div>
                             </div>
-                          );
-                        })}
-
-                        {/* Render drag ghost when dragged into another column */}
-                        {dragState &&
-                        dragState.previewDateKey === dk &&
-                        dragState.occurrence.dateKey !== dk ? (
-                          <div
-                            style={{
-                              top: `${(dragState.previewStartMin / 60) * HOUR_HEIGHT}px`,
-                              height: `${Math.max(20, ((dragState.previewEndMin - dragState.previewStartMin) / 60) * HOUR_HEIGHT - 2)}px`,
-                            }}
-                            className={cn(
-                              "pointer-events-none absolute inset-x-1 z-30 overflow-hidden rounded-md border px-2 py-1 shadow-lg",
-                              (STATUS_STYLE[dragState.occurrence.schedule.status] ?? STATUS_STYLE.waiting).card,
-                            )}
-                          >
-                            <div className="truncate font-semibold text-xs leading-tight">
-                              {dragState.occurrence.schedule.name}
-                            </div>
-                            <div className="font-mono text-[10px] opacity-80">
-                              {formatMinutesAsClock(dragState.previewStartMin)} -{" "}
-                              {formatMinutesAsClock(dragState.previewEndMin)}
-                            </div>
-                          </div>
-                        ) : null}
-                      </div>
-                    );
-                  })}
+                          ) : null}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               </div>

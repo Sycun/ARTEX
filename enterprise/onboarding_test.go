@@ -233,7 +233,7 @@ func TestSingleAdminFirstProjectIsOneTime(t *testing.T) {
 		t.Fatalf("self-owned projects=%d", successes)
 	}
 	afterEntry, err := s.Entry(ctx, Actor{User: admin, SessionID: adminSID})
-	if err != nil || afterEntry.Kind != "enterprise" || afterEntry.Href != "/enterprise" || afterEntry.Post != "admin" {
+	if err != nil || afterEntry.Kind != "admin" || afterEntry.Href != "/enterprise/admin" || afterEntry.Post != "admin" {
 		t.Fatalf("platform admin entry after self-owned project=%+v err=%v", afterEntry, err)
 	}
 	if _, err := s.DB.ExecContext(ctx, `UPDATE ent_projects SET status='archived'`); err != nil {

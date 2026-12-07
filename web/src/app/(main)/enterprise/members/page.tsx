@@ -7,7 +7,7 @@ import Link from "next/link";
 import { Page } from "@/components/enterprise/shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { currentProject, ent, type Me, projectPath, useEntParams } from "@/lib/enterprise-api";
+import { ent, type Me, projectPath, useEntParams } from "@/lib/enterprise-api";
 
 type Hit = { id: string; name: string; addable: boolean; reason?: string };
 type Member = { id: string; name: string; role: string; duties: string[] };
@@ -21,7 +21,7 @@ const ROLES = [
 
 export default function MembersPage() {
   const params = useEntParams<{ projectId?: string }>();
-  const project = params.projectId || currentProject();
+  const project = params.projectId || "";
   const [owner, setOwner] = useState<boolean | null>(null);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<Hit[]>([]);
@@ -38,8 +38,7 @@ export default function MembersPage() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: reload uses the current project already listed
   useEffect(() => {
     if (!project) {
-      setError("请先进入项目。");
-      setOwner(false);
+      window.location.replace("/enterprise");
       return;
     }
     void ent<Me>("/me")

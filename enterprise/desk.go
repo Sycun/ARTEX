@@ -56,26 +56,16 @@ func (s *Service) Entry(ctx context.Context, a Actor) (Entry, error) {
 		}
 	}
 	if a.Platform() {
-		if len(work) == 1 {
-			if err := s.rememberProject(ctx, a.SessionID, work[0].ID); err != nil {
-				return Entry{}, err
-			}
-		}
+		out.Kind = "admin"
+		out.Href = "/enterprise/admin"
 		out.Post = "admin"
 		out.PostLabel = "平台管理员"
-		if len(me.Projects) == 0 {
-			out.Kind = "admin"
-			out.Href = "/enterprise/admin"
-		}
 		return out, nil
 	}
 	switch {
 	case len(work) == 1:
-		if err := s.rememberProject(ctx, a.SessionID, work[0].ID); err != nil {
-			return Entry{}, err
-		}
 		out.Kind = "workbench"
-		out.Href = "/function/tasks"
+		out.Href = "/workbench/p/" + work[0].ID + "/tasks"
 		out.Post = "employee"
 		out.PostLabel = postLabel("employee")
 		out.ProjectID = work[0].ID
@@ -108,15 +98,7 @@ func (s *Service) Entry(ctx context.Context, a Actor) (Entry, error) {
 	return out, nil
 }
 
-func (s *Service) rememberProject(ctx context.Context, sessionID, projectID string) error {
-	if sessionID == "" || projectID == "" {
-		return nil
-	}
-	_, err := s.DB.ExecContext(ctx, `UPDATE ent_sessions SET project_id=$2 WHERE id=$1`, sessionID, projectID)
-	return err
-}
-
-// SelectProject 把员工会话固定到一个已授权项目。领导、复核人和只读不能借此进入员工工作台。
+// SelectProject 确认这个人能以员工身份进入该项目。当前项目以 URL 为准，不再写入会话。
 func (s *Service) SelectProject(ctx context.Context, a Actor, projectID string) (ProjectBrief, error) {
 	acc, err := s.requireMember(ctx, projectID, a.ID)
 	if err != nil {
@@ -125,9 +107,6 @@ func (s *Service) SelectProject(ctx context.Context, a Actor, projectID string) 
 	acc.Post = effectivePost(acc.Role, acc.Duties, acc.Post)
 	if acc.Post != "employee" {
 		return ProjectBrief{}, fail(403, "not_employee", "当前岗位不能进入员工工作台", nil)
-	}
-	if err := s.rememberProject(ctx, a.SessionID, projectID); err != nil {
-		return ProjectBrief{}, err
 	}
 	var brief ProjectBrief
 	if err := s.DB.QueryRowContext(ctx, `SELECT id, code, name FROM ent_projects WHERE id=$1`, projectID).
@@ -183,15 +162,20 @@ func (s *Service) Workbench(ctx context.Context, a Actor) (Workbench, error) {
 		}
 	}
 	for _, project := range me.Projects {
-		if a.SessionProject != "" && project.ID != a.SessionProject {
+		if a.RequestProject != "" && project.ID != a.RequestProject {
 			continue
 		}
-		if a.SessionProject == "" && project.Post != post {
+		if a.RequestProject == "" && project.Post != post {
 			continue
 		}
 		view.ProjectID = project.ID
 		view.ProjectName = project.Name
 		view.ProjectCode = project.Code
+		if a.RequestProject != "" {
+			view.Post = project.Post
+			view.PostLabel = postLabel(project.Post)
+			view.CanEdit = project.Post == "employee"
+		}
 		break
 	}
 	return view, nil
@@ -209,7 +193,7 @@ func (s *Service) AllowsTaskFiles(ctx context.Context, a Actor, taskID int64) er
 	return nil
 }
 
-// TaskAccess 按项目成员关系判断任务。写操作只允许员工岗位。会话里的当前项目收窄员工能看到的范围。
+// TaskAccess 按项目成员关系判断任务。写操作只允许员工岗位。请求头里的项目收窄这一次能看到的范围。
 func (s *Service) TaskAccess(ctx context.Context, a Actor, taskID int64, write bool) (access, error) {
 	var projectID string
 	err := s.DB.QueryRowContext(ctx, `
@@ -241,7 +225,7 @@ func (s *Service) projectAccess(ctx context.Context, a Actor, projectID string, 
 	if err != nil {
 		return access{}, fail(404, "not_found", "找不到", nil)
 	}
-	if a.SessionProject != "" && a.SessionProject != projectID && acc.Post == "employee" {
+	if a.RequestProject != "" && a.RequestProject != projectID {
 		return access{}, fail(404, "not_found", "找不到", nil)
 	}
 	if write && !canEdit(acc.Role, acc.Duties, acc.Post) {
@@ -250,7 +234,7 @@ func (s *Service) projectAccess(ctx context.Context, a Actor, projectID string, 
 	return acc, nil
 }
 
-// VisibleTaskIDs 是当前会话可以看到的任务。员工固定在已选项目里。
+// VisibleTaskIDs 是这次请求可以看到的任务。带了项目头时只返回该项目。
 func (s *Service) VisibleTaskIDs(ctx context.Context, a Actor) ([]int64, error) {
 	query := `
 		SELECT pt.task_id
@@ -258,9 +242,9 @@ func (s *Service) VisibleTaskIDs(ctx context.Context, a Actor) ([]int64, error) 
 		JOIN ent_members m ON m.project_id=pt.project_id AND m.user_id=$1
 		JOIN ent_projects p ON p.id=pt.project_id AND p.status='active'`
 	args := []any{a.ID}
-	if a.SessionProject != "" {
+	if a.RequestProject != "" {
 		query += ` WHERE pt.project_id=$2`
-		args = append(args, a.SessionProject)
+		args = append(args, a.RequestProject)
 	}
 	rows, err := s.DB.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -312,7 +296,7 @@ func (s *Service) ProjectFindings(ctx context.Context, a Actor, taskID int64) ([
 		WHERE f.task_id=$1
 		  AND p.project_id IN (SELECT project_id FROM ent_members WHERE user_id=$2)
 		  AND ($3='' OR p.project_id=$3)
-		ORDER BY f.id`, taskID, a.ID, a.SessionProject)
+		ORDER BY f.id`, taskID, a.ID, a.RequestProject)
 	if err != nil {
 		return nil, err
 	}

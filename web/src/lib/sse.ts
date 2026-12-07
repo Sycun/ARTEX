@@ -1,5 +1,7 @@
 // Fetch-based SSE keeps bearer credentials in headers, including across origins.
 // Native EventSource cannot set Authorization and would put the session in a URL.
+import { requestProjectFromLocation } from "@/lib/workbench-path";
+
 const MAX_EVENT_CHARS = 8 * 1024 * 1024;
 
 export class SSEParser {
@@ -110,6 +112,8 @@ export class SSEStream extends EventTarget {
       const headers: Record<string, string> = { Accept: "text/event-stream" };
       const token = this.getToken();
       if (token) headers.Authorization = `Bearer ${token}`;
+      const project = requestProjectFromLocation();
+      if (project) headers["X-Artex-Project"] = project;
       if (this.lastEventID) headers["Last-Event-ID"] = this.lastEventID;
       const response = await fetch(this.url, {
         headers,

@@ -42,6 +42,7 @@ import type {
   InterceptReviewInput,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { functionHref } from "@/lib/workbench-path";
 
 function fmtTime(value: string | undefined, ui: UITranslate) {
   if (!value) return "—";
@@ -98,10 +99,10 @@ function ApprovalOrigin({ row, detail = false }: { row: InterceptApprovalRow; de
   let href: string | undefined;
   if (row.conversation_id) {
     query.set("c", String(row.conversation_id));
-    href = `/chat?${query}`;
+    href = functionHref(`/chat?${query}`);
   } else if (row.task_id) {
     query.set("id", row.task_id);
-    href = `/function/tasks/detail?${query}`;
+    href = functionHref(`/function/tasks/detail?${query}`);
   }
   return href ? (
     <a

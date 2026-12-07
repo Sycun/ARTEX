@@ -26,6 +26,7 @@ import { api } from "@/lib/api";
 import { statusMeta } from "@/lib/status";
 import type { IntelligenceKind, IntelligencePage, TaskIntelligence } from "@/lib/types";
 import { copyText } from "@/lib/utils";
+import { functionHref } from "@/lib/workbench-path";
 
 const KINDS = (ui: UITranslate): { value: IntelligenceKind; label: string }[] => [
   { value: "credential", label: ui("screen.2dfe17d754ddf9") },
@@ -55,7 +56,9 @@ function time(value: string, ui: UITranslate) {
 }
 
 function conversationHref(item: TaskIntelligence) {
-  return `/function/tasks/detail?id=${item.task_id}&tab=sessions${item.source_session ? `&session=${encodeURIComponent(item.source_session)}` : ""}`;
+  return functionHref(
+    `/function/tasks/detail?id=${item.task_id}&tab=sessions${item.source_session ? `&session=${encodeURIComponent(item.source_session)}` : ""}`,
+  );
 }
 
 function AssetLinks({ ids, onNavigate }: { ids: number[]; onNavigate?: () => void }) {
@@ -66,7 +69,7 @@ function AssetLinks({ ids, onNavigate }: { ids: number[]; onNavigate?: () => voi
       {ids.map((id) => (
         <Link
           key={id}
-          href={`/function/assets?asset=${id}`}
+          href={functionHref(`/function/assets?asset=${id}`)}
           onClick={onNavigate}
           className="underline underline-offset-2"
           aria-label={ui("screen.8b0c30275a36e5", { v0: id })}

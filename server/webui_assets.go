@@ -12,6 +12,22 @@ import (
 
 const staticGzipMinBytes = 1024
 
+// dynamicExportShell maps a real project id in a static export onto the "_" placeholder page.
+func dynamicExportShell(p string) string {
+	parts := strings.Split(strings.Trim(p, "/"), "/")
+	if len(parts) == 3 && parts[0] == "enterprise" && parts[1] == "conclusions" {
+		return "enterprise/conclusions/_/index.html"
+	}
+	if len(parts) >= 3 && (parts[0] == "enterprise" || parts[0] == "workbench") && parts[1] == "p" {
+		parts[2] = "_"
+		if parts[0] == "enterprise" && len(parts) == 5 && (parts[3] == "findings" || parts[3] == "reports" || parts[3] == "tasks") {
+			parts[4] = "_"
+		}
+		return strings.Join(parts, "/") + "/index.html"
+	}
+	return ""
+}
+
 func setStaticCacheHeaders(w http.ResponseWriter, name string) {
 	switch {
 	case strings.HasPrefix(name, "_next/static/"):

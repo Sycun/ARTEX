@@ -7,7 +7,7 @@ import Link from "next/link";
 import { Page } from "@/components/enterprise/shell";
 import { Button } from "@/components/ui/button";
 import { apiFetch } from "@/lib/api";
-import { currentProject, ent, type Me, projectPath, sha256, useEntParams } from "@/lib/enterprise-api";
+import { ent, type Me, projectPath, sha256, useEntParams } from "@/lib/enterprise-api";
 
 type Event = {
   id: string;
@@ -25,7 +25,7 @@ type Event = {
 
 export default function AuditPage() {
   const params = useEntParams<{ projectId?: string }>();
-  const project = params.projectId || currentProject();
+  const project = params.projectId || "";
   const [allowed, setAllowed] = useState<boolean | null>(null);
   const [items, setItems] = useState<Event[] | null>(null);
   const [notice, setNotice] = useState("");
@@ -37,8 +37,7 @@ export default function AuditPage() {
 
   useEffect(() => {
     if (!project) {
-      setError("请先进入项目。");
-      setAllowed(false);
+      window.location.replace("/enterprise");
       return;
     }
     void ent<Me>("/me")

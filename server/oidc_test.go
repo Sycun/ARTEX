@@ -514,7 +514,7 @@ func TestEnterpriseOIDCFirstProject(t *testing.T) {
 	if err := json.Unmarshal([]byte(apiJSON(t, admin, http.MethodGet, base+"/entry", "")), &adminEntry); err != nil {
 		t.Fatal(err)
 	}
-	if adminEntry.Kind != "enterprise" || adminEntry.Href != "/enterprise" {
+	if adminEntry.Kind != "admin" || adminEntry.Href != "/enterprise/admin" {
 		t.Fatalf("solo admin entry hijacked to workbench: %+v", adminEntry)
 	}
 	if status := apiStatus(t, admin, http.MethodPost, base+"/projects", strings.Replace(self, "SOLO", "SOLO2", 1)); status != 409 {

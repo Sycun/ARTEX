@@ -1,4 +1,4 @@
-package server
+package enterprise
 
 import (
 	"context"
@@ -6,87 +6,85 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-
-	"github.com/Autumn-27/artex/enterprise"
 )
 
-// allowEnterpriseWorkbench 只放行原工作台实际会调用、并且能按项目成员关系收窄的接口。
-// 浏览、切标签和刷新都走读接口，不会启动任务。
-func (s *Server) allowEnterpriseWorkbench(w http.ResponseWriter, r *http.Request, actor enterprise.Actor) bool {
-	kind, resource, write := classifyWorkbench(r.Method, r.URL.Path, r.URL.Query())
+// Authorize 是企业会话访问社区接口的唯一判断。
+// 治理接口仍走 /api/enterprise。工作台接口必须带上 URL 里的项目，并且调用者在该项目的岗位是员工。
+// 注意：比旧白名单更严——领导/复核/只读岗位读社区任务与发现也返回 not_employee；
+// 治理台页面只允许调 /api/enterprise，复用社区 API 前必须先在这里显式放行读岗位。
+func (s *Service) Authorize(ctx context.Context, a Actor, method, path string, q url.Values) error {
+	if enterpriseAPI(path) {
+		return nil
+	}
+	if method == http.MethodGet && (path == "/api/workers" || path == "/api/skill-gaps") {
+		if !a.Platform() {
+			return fail(http.StatusForbidden, "forbidden", "仅平台管理员可访问", nil)
+		}
+		return nil
+	}
+	kind, resource, write := ClassifyWorkbench(method, path, q)
 	if kind == "" {
-		writeProductError(w, http.StatusNotFound, "not_found", "找不到", nil)
-		return false
+		return fail(http.StatusNotFound, "not_found", "找不到", nil)
+	}
+	if kind == "browser" && a.Platform() && a.RequestProject == "" {
+		return nil
+	}
+	if a.RequestProject == "" {
+		return fail(http.StatusNotFound, "project_required", "请从项目工作台打开", nil)
+	}
+	acc, err := s.projectAccess(ctx, a, a.RequestProject, false)
+	if err != nil {
+		return err
+	}
+	if acc.Post != "employee" {
+		return fail(http.StatusForbidden, "not_employee", "当前岗位不能进入员工工作台", nil)
 	}
 	switch kind {
-	case "list", "meta":
-		if !s.memberOfAny(r.Context(), actor) {
-			writeProductError(w, http.StatusNotFound, "not_found", "找不到", nil)
-			return false
-		}
-		return true
-	case "browser":
-		if !actor.Platform() && !s.memberOfAny(r.Context(), actor) {
-			writeProductError(w, http.StatusNotFound, "not_found", "找不到", nil)
-			return false
-		}
-		return true
+	case "list", "meta", "browser":
+		return nil
 	case "task":
 		taskID, err := strconv.ParseInt(resource, 10, 64)
 		if err != nil || taskID <= 0 {
-			writeProductError(w, http.StatusNotFound, "not_found", "找不到", nil)
-			return false
+			return fail(http.StatusNotFound, "not_found", "找不到", nil)
 		}
-		if strings.HasPrefix(workbenchSubpath(r.URL.Path), "files") && !write {
-			if err := s.ent.AllowsTaskFiles(r.Context(), actor, taskID); err != nil {
-				writeEnt(w, err)
-				return false
-			}
-			return true
+		if strings.HasPrefix(workbenchSubpath(path), "files") && !write {
+			return s.AllowsTaskFiles(ctx, a, taskID)
 		}
-		if _, err := s.ent.TaskAccess(r.Context(), actor, taskID, write); err != nil {
-			writeEnt(w, err)
-			return false
-		}
-		return true
+		_, err = s.TaskAccess(ctx, a, taskID, write)
+		return err
 	case "task-query":
 		taskID, err := strconv.ParseInt(resource, 10, 64)
 		if err != nil || taskID <= 0 {
-			writeProductError(w, http.StatusNotFound, "not_found", "找不到", nil)
-			return false
+			return fail(http.StatusNotFound, "not_found", "找不到", nil)
 		}
-		if _, err := s.ent.TaskAccess(r.Context(), actor, taskID, false); err != nil {
-			writeEnt(w, err)
-			return false
-		}
-		return true
+		_, err = s.TaskAccess(ctx, a, taskID, false)
+		return err
 	case "finding":
 		findingID, err := strconv.ParseInt(resource, 10, 64)
 		if err != nil || findingID <= 0 {
-			writeProductError(w, http.StatusNotFound, "not_found", "找不到", nil)
-			return false
+			return fail(http.StatusNotFound, "not_found", "找不到", nil)
 		}
-		if _, err := s.ent.FindingAccess(r.Context(), actor, findingID, write); err != nil {
-			writeEnt(w, err)
-			return false
-		}
+		_, err = s.FindingAccess(ctx, a, findingID, write)
+		return err
+	default:
+		return fail(http.StatusNotFound, "not_found", "找不到", nil)
+	}
+}
+
+func enterpriseAPI(path string) bool {
+	if strings.HasPrefix(path, "/api/enterprise/") || strings.HasPrefix(path, "/api/demo-idp/") || path == "/api/batches" || strings.HasPrefix(path, "/api/batches/") {
+		return true
+	}
+	switch path {
+	case "/api/health", "/api/version", "/api/auth/status", "/api/basic-auth/check":
 		return true
 	default:
-		writeProductError(w, http.StatusNotFound, "not_found", "找不到", nil)
 		return false
 	}
 }
 
-func (s *Server) memberOfAny(ctx context.Context, actor enterprise.Actor) bool {
-	var n int
-	err := s.ent.DB.QueryRowContext(ctx, `
-		SELECT count(*) FROM ent_members m
-		JOIN ent_projects p ON p.id=m.project_id
-		WHERE m.user_id=$1 AND p.status='active'`, actor.ID).Scan(&n)
-	return err == nil && n > 0
-}
-
-func classifyWorkbench(method, path string, q url.Values) (kind, resource string, write bool) {
+// ClassifyWorkbench 报告这条社区接口是否属于员工工作台，以及它指向的任务或发现。
+func ClassifyWorkbench(method, path string, q url.Values) (kind, resource string, write bool) {
 	switch {
 	case strings.HasPrefix(path, "/api/browser/"):
 		return "browser", "", method != http.MethodGet

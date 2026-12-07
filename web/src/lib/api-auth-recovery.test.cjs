@@ -13,6 +13,7 @@ const compiledAuth = ts.transpileModule(fs.readFileSync(path.join(__dirname, "au
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText;
 
+const headerOf = (init, name) => new Headers(init.headers).get(name) ?? undefined;
 function client(fetch, { enterprise = false } = {}) {
   const exports = {};
   const state = { token: "original-admin-token", reloads: 0, requests: [], streams: [] };
@@ -23,6 +24,7 @@ function client(fetch, { enterprise = false } = {}) {
     addEventListener(name, listener) { this.listeners[name] = listener; }
   }
   const context = vm.createContext({
+    Headers,
     exports, URL, URLSearchParams, FormData, EventSource,
     process: { env: { NODE_ENV: "production", NEXT_PUBLIC_SSE_BASE: "http://external.example" } },
     window: { location }, document,
@@ -33,6 +35,7 @@ function client(fetch, { enterprise = false } = {}) {
       if (id === "@/lib/mock/handler") return { mockHandle: () => assert.fail("unexpected mock request") };
       if (id === "@/lib/sse") return { SSEStream: EventSource };
       if (id === "@/i18n/config") return require("../i18n/config.ts");
+      if (id === "@/lib/workbench-path") return { requestProjectFromLocation: () => "" };
       throw new Error(`Unexpected import: ${id}`);
     },
     fetch: async (...args) => { state.requests.push(args); return fetch(...args); },
@@ -57,7 +60,7 @@ test("expired Basic gate reloads the current tab and preserves the admin session
   const c = client(async () => gateFailure());
   await assert.rejects(c.http("/version"), /访问验证已过期/);
   assert.equal(c.state.reloads, 1);
-  assert.equal(c.state.requests[0][1].headers.Authorization, "Bearer original-admin-token");
+  assert.equal(headerOf(c.state.requests[0][1], "Authorization"), "Bearer original-admin-token");
   assertSessionPreserved(c);
 });
 
@@ -159,14 +162,14 @@ test("ordinary SSE disconnects and network errors do not reload the page", async
 test("a fresh document resumes API requests with the original admin token", async () => {
   const c = client(async () => new Response('{"version":"test"}'));
   assert.equal((await c.api.version()).version, "test");
-  assert.equal(c.state.requests[0][1].headers.Authorization, "Bearer original-admin-token");
+  assert.equal(headerOf(c.state.requests[0][1], "Authorization"), "Bearer original-admin-token");
   assert.equal(c.state.reloads, 0);
 });
 
 test("enterprise requests use the same-origin session with a legacy token still in storage", async () => {
   const c = client(async () => new Response('{"version":"test"}'), { enterprise: true });
   assert.equal((await c.api.version()).version, "test");
-  assert.equal(c.state.requests[0][1].headers.Authorization, undefined);
+  assert.equal(headerOf(c.state.requests[0][1], "Authorization"), undefined);
   const stream = c.openSSE("/api/exploration/activity/stream?task=1");
   assert.equal(stream.url, "/api/exploration/activity/stream?task=1");
 });

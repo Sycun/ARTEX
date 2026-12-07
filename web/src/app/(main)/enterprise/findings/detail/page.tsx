@@ -7,7 +7,7 @@ import { useSearchParams } from "next/navigation";
 
 import { Page } from "@/components/enterprise/shell";
 import { Button } from "@/components/ui/button";
-import { currentProject, ent, projectPath, useEntParams } from "@/lib/enterprise-api";
+import { ent, projectPath, useEntParams } from "@/lib/enterprise-api";
 
 type Finding = {
   id: number;
@@ -30,7 +30,7 @@ function Detail() {
   const [finding, setFinding] = useState<Finding | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const project = params.projectId || finding?.project_id || currentProject();
+  const project = params.projectId || finding?.project_id || "";
 
   useEffect(() => {
     if (!id) return;

@@ -45,7 +45,7 @@ function enterpriseSearchItems(): SearchItem[] {
   return links.flatMap((link) => {
     const url = link.getAttribute("href") ?? "";
     const label = (link.textContent ?? "").replace(/\s+/g, " ").trim();
-    if (!url.startsWith("/enterprise") || !label || seen.has(url)) return [];
+    if ((!url.startsWith("/enterprise") && !url.startsWith("/workbench")) || !label || seen.has(url)) return [];
     seen.add(url);
     return [{ id: url, group: "当前可以进入的页面", label, url }];
   });

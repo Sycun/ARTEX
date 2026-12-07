@@ -83,18 +83,6 @@ func enterpriseLimited(r *http.Request) bool {
 		(p == "/api/enterprise/logout" && r.Method == http.MethodPost)
 }
 
-func enterpriseAllows(path string) bool {
-	if strings.HasPrefix(path, "/api/enterprise/") || strings.HasPrefix(path, "/api/demo-idp/") || path == "/api/batches" || strings.HasPrefix(path, "/api/batches/") {
-		return true
-	}
-	switch path {
-	case "/api/health", "/api/version", "/api/auth/status", "/api/basic-auth/check":
-		return true
-	default:
-		return false
-	}
-}
-
 func (s *Server) enterpriseSessionID(token string) (string, bool) {
 	parsed, err := jwt.Parse(token, func(*jwt.Token) (any, error) {
 		return s.jwtKey, nil
@@ -175,6 +163,7 @@ func (s *Server) registerEnterprise(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/enterprise/me", s.enterpriseMe)
 	mux.HandleFunc("GET /api/enterprise/entry", s.enterpriseEntry)
 	mux.HandleFunc("GET /api/enterprise/workbench", s.enterpriseWorkbenchView)
+	// 兼容旧客户端：只校验员工身份，不再把项目写进会话（当前项目以 URL + X-Artex-Project 为准）。
 	mux.HandleFunc("POST /api/enterprise/session/project", s.enterpriseSelectProject)
 	mux.HandleFunc("GET /api/enterprise/conclusions", s.enterpriseConclusions)
 	mux.HandleFunc("GET /api/enterprise/conclusions/{id}", s.enterpriseConclusion)

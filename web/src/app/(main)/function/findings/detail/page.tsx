@@ -43,6 +43,7 @@ import { findingReturnHref } from "@/lib/navigation";
 import { statusMeta } from "@/lib/status";
 import { type Finding, type FindingStatus, MAX_FINDING_REMARK_RUNES, type Severity } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { functionHref } from "@/lib/workbench-path";
 
 import { FindingEditDialog } from "./finding-edit-dialog";
 import { FindingLineageView } from "./lineage";
@@ -87,7 +88,7 @@ function FindingDetailInner() {
   const searchParams = useSearchParams();
   const id = searchParams.get("id") ?? "";
   const contextTaskId = searchParams.get("context_task") ?? "";
-  const backHref = findingReturnHref(searchParams.get("from_task") ?? searchParams.get("context_task"));
+  const backHref = functionHref(findingReturnHref(searchParams.get("from_task") ?? searchParams.get("context_task")));
   const [finding, setFinding] = React.useState<Finding | null>(null);
   const [loaded, setLoaded] = React.useState(false);
   const [tab, setTab] = useQueryState("tab", "overview", ["overview", "lineage"]);
@@ -245,7 +246,9 @@ function FindingDetailInner() {
             {finding.case_id ? (
               <Button asChild variant="outline" size="sm">
                 <Link
-                  href={`/function/findings/case?id=${finding.case_id}${contextTaskId ? `&context_task=${contextTaskId}` : ""}`}
+                  href={functionHref(
+                    `/function/findings/case?id=${finding.case_id}${contextTaskId ? `&context_task=${contextTaskId}` : ""}`,
+                  )}
                 >
                   {ui("screen.5f3578d71ca2a2")}
                 </Link>
@@ -485,7 +488,7 @@ function FindingDetailInner() {
                     <FieldRow label={ui("screen.9f232c4d19886f")}>
                       {finding.task_id ? (
                         <Link
-                          href={`/function/tasks/detail?id=${finding.task_id}`}
+                          href={functionHref(`/function/tasks/detail?id=${finding.task_id}`)}
                           className="inline-flex max-w-[16rem] items-center gap-1 text-primary hover:underline"
                           title={finding.task_description}
                         >

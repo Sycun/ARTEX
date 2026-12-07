@@ -3,13 +3,15 @@
 import { useEffect, useState } from "react";
 
 import Link from "next/link";
+
 import { useTranslation } from "react-i18next";
 
 import { Gate, Logout, useMe } from "@/components/enterprise/shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { clearProject, ent, leaveEnterprise, projectPath, type Receipt } from "@/lib/enterprise-api";
+import { ent, leaveEnterprise, projectPath, type Receipt } from "@/lib/enterprise-api";
+import { workbenchPath } from "@/lib/workbench-path";
 
 export default function EnterpriseHome() {
   const { t } = useTranslation();
@@ -21,8 +23,8 @@ export default function EnterpriseHome() {
 
   useEffect(() => {
     if (!me || me.gate !== "ready" || me.platform || me.projects.length !== 1) return;
-    clearProject();
-    window.location.replace(projectPath(me.projects[0].id));
+    const only = me.projects[0];
+    window.location.replace(only.post === "employee" ? workbenchPath(only.id, "tasks") : projectPath(only.id));
   }, [me]);
 
   if (error) return <p className="p-8 text-sm">{error}</p>;

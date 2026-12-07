@@ -7,8 +7,9 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { ArchiveIcon, ArrowLeftIcon, BrainIcon, CheckIcon, CircleAlertIcon, PauseIcon, PlayIcon } from "lucide-react";
 import { toast } from "sonner";
 
-import { WorkbenchBanner, useWorkbench } from "@/components/enterprise/workbench";
+import { useWorkbench, WorkbenchBanner } from "@/components/enterprise/workbench";
 import { IntelligencePanel } from "@/components/intelligence-panel";
+import { TaskProxyPopoverControl } from "@/components/proxy-route-selector";
 import { StatusBadge } from "@/components/status-badge";
 import { TaskLLMProfileChain } from "@/components/task-llm-profile-chain";
 import { TrafficHistory } from "@/components/traffic-history";
@@ -46,6 +47,7 @@ import { api } from "@/lib/api";
 import { updateQuery } from "@/lib/navigation";
 import type { LLMProfile, Task } from "@/lib/types";
 import { MAX_TASK_WORKER_COUNT, parseWorkerCountInput } from "@/lib/types";
+import { functionHref } from "@/lib/workbench-path";
 
 import { AssetsTab } from "./_tabs/assets-tab";
 import { BroadcastTab } from "./_tabs/broadcast-tab";
@@ -59,7 +61,6 @@ import { OverviewTab } from "./_tabs/overview-tab";
 import { ReportTab } from "./_tabs/report-tab";
 import { RetestsTab } from "./_tabs/retests-tab";
 import { SessionsTab } from "./_tabs/sessions-tab";
-import { TaskProxyPopoverControl } from "@/components/proxy-route-selector";
 
 const TABS = (ui: UITranslate) => [
   { value: "sessions", label: ui("screen.a63280253f17d4") },
@@ -434,7 +435,7 @@ function TaskDetailInner() {
     try {
       await api.archiveTask(task.id);
       toast.success(ui("screen.9cd419768bb5f9"));
-      router.push("/function/tasks");
+      router.push(functionHref("/function/tasks"));
     } catch (error) {
       toast.error(ui("screen.fa7db0fef1c788", { v0: (error as Error).message }));
       setArchiving(false);
@@ -449,7 +450,7 @@ function TaskDetailInner() {
         </p>
         {loaded && (
           <Button asChild variant="outline">
-            <Link href="/function/tasks">
+            <Link href={functionHref("/function/tasks")}>
               <ArrowLeftIcon /> {ui("screen.d3e1da94411f62")}
             </Link>
           </Button>
@@ -510,7 +511,7 @@ function TaskDetailInner() {
         <div className="flex items-center gap-2">
           <SidebarTrigger className="-ml-1" />
           <Button asChild variant="ghost" size="icon" className="size-7">
-            <Link href="/function/tasks">
+            <Link href={functionHref("/function/tasks")}>
               <ArrowLeftIcon />
             </Link>
           </Button>
@@ -522,7 +523,9 @@ function TaskDetailInner() {
           </code>
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
           {!(bench?.active && !bench.can_run) && <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />}
-          {!bench?.active && <TaskProxyPopoverControl taskId={task.id} proxyRoute={task.proxy_route} onUpdated={load} />}
+          {!bench?.active && (
+            <TaskProxyPopoverControl taskId={task.id} proxyRoute={task.proxy_route} onUpdated={load} />
+          )}
           <StatusBadge
             stopReason={task.stop_reason}
             domain={terminal ? "task" : "engine"}
@@ -540,12 +543,7 @@ function TaskDetailInner() {
                 <TooltipContent className="max-w-sm break-words">{planning.reason}</TooltipContent>
               </Tooltip>
               {!paused && !(bench?.active && !bench.can_run) && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void resumePlanning()}
-                  disabled={resumingPlanning}
-                >
+                <Button size="sm" variant="outline" onClick={() => void resumePlanning()} disabled={resumingPlanning}>
                   {resumingPlanning ? <Spinner data-icon="inline-start" /> : <PlayIcon data-icon="inline-start" />}
                   {ui("taskUI.resumePlanning")}
                 </Button>

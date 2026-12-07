@@ -16,6 +16,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import type { Finding, FindingTrafficBinding, FindingTrafficDetail } from "@/lib/types";
+import { functionHref } from "@/lib/workbench-path";
 
 type ReproductionStep = {
   number: number;
@@ -157,7 +158,7 @@ function PacketDisclosure({
         ),
         { findingId, bindingId: detail.binding.id },
       );
-      router.push("/function/repeater");
+      router.push(functionHref("/function/repeater"));
     } catch (e) {
       toast.error(ui("screen.3d521b08d3127e", { v0: (e as Error).message }));
     } finally {

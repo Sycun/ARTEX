@@ -4,11 +4,12 @@ import type { ReactNode } from "react";
 import * as React from "react";
 
 import { AppSidebar } from "@/app/(main)/_components/sidebar/app-sidebar";
+import { LegacyOperatorRedirect } from "@/components/enterprise/workbench-scope";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { CurrentUserContext, fallbackCurrentUser } from "@/hooks/use-current-user";
 import { auth, type CurrentUser } from "@/lib/auth";
 import { getClientCookie } from "@/lib/cookie.client";
-import { ent, EntError, type Me } from "@/lib/enterprise-api";
+import { EntError, ent, type Me } from "@/lib/enterprise-api";
 import {
   SIDEBAR_COLLAPSIBLE_VALUES,
   SIDEBAR_VARIANT_VALUES,
@@ -37,7 +38,9 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
     if (auth.hasEnterpriseSession()) {
       auth.clearStoredToken();
       ent<Me>("/me")
-        .then((me) => setUser({ id: me.user_id, name: me.name, username: me.name, email: "", avatar: "", role: "enterprise" }))
+        .then((me) =>
+          setUser({ id: me.user_id, name: me.name, username: me.name, email: "", avatar: "", role: "enterprise" }),
+        )
         .catch((reason: Error) => {
           if (reason instanceof EntError && reason.status === 401) {
             window.location.replace("/login");
@@ -70,11 +73,17 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
     PREFERENCE_DEFAULTS.sidebar_collapsible,
   );
 
-  if (error) return <p role="alert" className="p-8 text-destructive">{error}</p>;
+  if (error)
+    return (
+      <p role="alert" className="p-8 text-destructive">
+        {error}
+      </p>
+    );
   if (!user) return null;
 
   return (
     <CurrentUserContext.Provider value={user}>
+      <LegacyOperatorRedirect />
       <SidebarProvider
         defaultOpen={defaultOpen}
         style={

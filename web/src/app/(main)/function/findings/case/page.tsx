@@ -27,6 +27,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import type { FindingCaseDetail } from "@/lib/types";
+import { functionHref } from "@/lib/workbench-path";
 
 function CaseDetail() {
   const { ui } = useUITranslation();
@@ -107,7 +108,7 @@ function CaseDetail() {
     <div className="flex min-w-0 flex-col gap-4">
       <div className="flex flex-wrap items-center gap-3">
         <Button asChild variant="outline">
-          <Link href="/function/findings">{ui("screen.0618d5a1c961fa")}</Link>
+          <Link href={functionHref("/function/findings")}>{ui("screen.0618d5a1c961fa")}</Link>
         </Button>
         <h1 className="font-semibold text-xl">{c.title}</h1>
         <FindingSeverityCounts counts={c} />

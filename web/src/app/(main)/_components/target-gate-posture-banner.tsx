@@ -9,6 +9,7 @@ import { useTranslation } from "react-i18next";
 import { api, TARGET_GATE_POSTURE_REFRESH_EVENT } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
 import { createPostureRefresher } from "@/lib/target-gate-posture";
+import { functionHref } from "@/lib/workbench-path";
 
 type Posture = { kind: "loading" } | { kind: "unavailable" } | { kind: "ready"; ungated: number; optedOut: number };
 
@@ -68,7 +69,11 @@ export function TargetGatePostureBanner() {
               optOut: posture.optedOut,
             })}
       </span>
-      <Link prefetch={false} href="/function/tasks" className="font-medium underline underline-offset-2">
+      <Link
+        prefetch={false}
+        href={functionHref("/function/tasks")}
+        className="font-medium underline underline-offset-2"
+      >
         {t("posture.viewTasks")}
       </Link>
     </div>

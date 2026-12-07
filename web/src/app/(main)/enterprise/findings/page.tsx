@@ -8,7 +8,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Page } from "@/components/enterprise/shell";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { currentProject, ent, projectPath, useEntParams } from "@/lib/enterprise-api";
+import { ent, projectPath, useEntParams } from "@/lib/enterprise-api";
 
 type Finding = {
   id: number;
@@ -22,7 +22,7 @@ type PageData = { items: Finding[]; total: number; page: number; page_size: numb
 
 function Findings() {
   const params = useEntParams<{ projectId?: string }>();
-  const project = params.projectId || currentProject();
+  const project = params.projectId || "";
   const search = useSearchParams();
   const router = useRouter();
   const q = search.get("q") ?? "";
@@ -30,6 +30,10 @@ function Findings() {
   const [draft, setDraft] = useState(q);
   const [data, setData] = useState<PageData | null>(null);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!project) window.location.replace("/enterprise");
+  }, [project]);
 
   useEffect(() => setDraft(q), [q]);
 

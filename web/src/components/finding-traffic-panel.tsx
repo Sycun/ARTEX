@@ -30,6 +30,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import type { FindingTraffic, FindingTrafficBinding, TrafficEvidenceRole } from "@/lib/types";
+import { functionHref } from "@/lib/workbench-path";
 
 const ROLES = (ui: UITranslate): Record<TrafficEvidenceRole, string> => ({
   baseline: ui("screen.14a438753ba86e"),
@@ -120,7 +121,7 @@ export function FindingTrafficPanel({
         ),
         { findingId, bindingId },
       );
-      router.push("/function/repeater");
+      router.push(functionHref("/function/repeater"));
     } catch (e) {
       toast.error((e as Error).message);
     } finally {
@@ -143,7 +144,7 @@ export function FindingTrafficPanel({
                 size="sm"
                 onClick={() => {
                   seedFromEvidence({ method: "GET", url: "", headersText: "", body: "" });
-                  router.push("/function/repeater");
+                  router.push(functionHref("/function/repeater"));
                 }}
               >
                 {ui("screen.0abca1e1e89934")}

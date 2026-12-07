@@ -106,6 +106,7 @@ test("successful task mutation and revival paths refresh posture, failed mutatio
       if (id === "@/lib/mock/handler") return { mockHandle: () => assert.fail("unexpected mock") };
       if (id === "@/lib/sse") return { SSEStream: class SSEStream {} };
       if (id === "@/i18n/config") return configExports;
+      if (id === "@/lib/workbench-path") return { requestProjectFromLocation: () => "" };
       throw new Error(`Unexpected runtime import: ${id}`);
     },
     fetch: async () => ({

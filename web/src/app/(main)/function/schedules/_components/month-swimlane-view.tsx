@@ -31,6 +31,7 @@ import {
 import { scheduleDisplay } from "@/lib/schedule-display";
 import type { ProxyPoolEntry, Task, TaskSchedule } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { functionHref } from "@/lib/workbench-path";
 
 interface StatusVisual {
   dot: string;
@@ -1115,7 +1116,7 @@ export function MonthSwimlaneView({
                             {linkedTasks.slice(0, 4).map(({ id, task }) => (
                               <Link
                                 key={id}
-                                href={`/function/tasks/detail?id=${encodeURIComponent(String(id))}`}
+                                href={functionHref(`/function/tasks/detail?id=${encodeURIComponent(String(id))}`)}
                                 className="flex items-center justify-between gap-2 rounded px-1.5 py-0.5 text-[10px] hover:bg-muted"
                               >
                                 <span className="truncate font-medium">

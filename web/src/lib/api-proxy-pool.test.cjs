@@ -14,6 +14,7 @@ const compiled = ts.transpileModule(fs.readFileSync(path.join(__dirname, "api.ts
 function client(payload) {
   const exports = {};
   vm.runInNewContext(compiled, {
+    Headers,
     exports,
     process: { env: {} },
     URLSearchParams,
@@ -23,6 +24,7 @@ function client(payload) {
       if (id === "@/lib/mock/handler") return { mockHandle: () => assert.fail("unexpected demo request") };
       if (id === "@/lib/sse") return { SSEStream: class SSEStream {} };
       if (id === "@/i18n/config") return require("../i18n/config.ts");
+      if (id === "@/lib/workbench-path") return { requestProjectFromLocation: () => "" };
       throw new Error(`Unexpected runtime import: ${id}`);
     },
     fetch: async () => ({ ok: true, status: 200, json: async () => payload }),

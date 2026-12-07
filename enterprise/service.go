@@ -175,6 +175,8 @@ type Actor struct {
 	User
 	SessionID      string
 	SessionProject string
+	// RequestProject 来自这一次请求的 X-Artex-Project，不写入会话。
+	RequestProject string
 }
 
 func (s *Service) Seed(ctx context.Context) error {

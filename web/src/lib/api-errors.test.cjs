@@ -20,6 +20,7 @@ function client(response) {
   const removed = [];
   const document = { cookie: "" };
   const context = vm.createContext({
+    Headers,
     exports,
     Error,
     process: { env: {} },
@@ -33,6 +34,7 @@ function client(response) {
       if (id === "@/lib/mock/handler") return { mockHandle: () => assert.fail("unexpected mock request") };
       if (id === "@/lib/sse") return { SSEStream: class SSEStream {} };
       if (id === "@/i18n/config") return require("../i18n/config.ts");
+      if (id === "@/lib/workbench-path") return { requestProjectFromLocation: () => "" };
       throw new Error(`Unexpected runtime import: ${id}`);
     },
     fetch: async () => response,

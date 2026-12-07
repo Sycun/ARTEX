@@ -24,6 +24,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import type { Task, TaskFileEntry, TaskFileListing, WorkspaceFile } from "@/lib/types";
+import { functionHref } from "@/lib/workbench-path";
 
 function fileSize(n: number) {
   if (n < 1024) return `${n} B`;
@@ -137,7 +138,7 @@ export function FilesTab({ task, active }: { task: Task; active: boolean }) {
     params.set("tab", "files");
     if (path) params.set("path", path);
     else params.delete("path");
-    router.replace(`/function/tasks/detail?${params}`, { scroll: false });
+    router.replace(functionHref(`/function/tasks/detail?${params}`), { scroll: false });
   };
   const workspacePath = (path: string) => `tasks/${task.id}${path ? `/${path}` : ""}`;
   const download = (path: string, archive = false) => {
@@ -184,7 +185,7 @@ export function FilesTab({ task, active }: { task: Task; active: boolean }) {
           {ui("taskFiles.archiveAll")}
         </Button>
         <Button variant="outline" asChild>
-          <Link href={`/function/workspace?path=${encodeURIComponent(workspacePath(""))}`}>
+          <Link href={functionHref(`/function/workspace?path=${encodeURIComponent(workspacePath(""))}`)}>
             {ui("taskFiles.workspace")}
           </Link>
         </Button>
@@ -260,7 +261,9 @@ export function FilesTab({ task, active }: { task: Task; active: boolean }) {
                     {entry.intent_id && (
                       <Link
                         className="whitespace-nowrap text-xs underline"
-                        href={`/function/tasks/detail?id=${task.id}&tab=sessions&session=intent:${entry.intent_id}`}
+                        href={functionHref(
+                          `/function/tasks/detail?id=${task.id}&tab=sessions&session=intent:${entry.intent_id}`,
+                        )}
                       >
                         {ui("taskFiles.session")}
                       </Link>
@@ -302,7 +305,7 @@ export function FilesTab({ task, active }: { task: Task; active: boolean }) {
                     {!entry.symlink && (
                       <Link
                         className="whitespace-nowrap text-xs underline"
-                        href={`/function/workspace?path=${encodeURIComponent(workspacePath(entry.path))}`}
+                        href={functionHref(`/function/workspace?path=${encodeURIComponent(workspacePath(entry.path))}`)}
                       >
                         {ui("taskFiles.workspace")}
                       </Link>
@@ -334,7 +337,9 @@ export function FilesTab({ task, active }: { task: Task; active: boolean }) {
                 {ui("taskFiles.download")}
               </Button>
               <Button variant="outline" asChild>
-                <Link href={`/function/workspace?path=${encodeURIComponent(workspacePath(preview.path))}`}>
+                <Link
+                  href={functionHref(`/function/workspace?path=${encodeURIComponent(workspacePath(preview.path))}`)}
+                >
                   {ui("taskFiles.workspace")}
                 </Link>
               </Button>

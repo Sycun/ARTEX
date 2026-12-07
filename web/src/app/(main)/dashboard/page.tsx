@@ -48,6 +48,7 @@ import type {
   UsageStats,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { functionHref } from "@/lib/workbench-path";
 import { useActiveCompany } from "@/stores/company/company-store";
 
 // ── chart constants ───────────────────────────────────────────────────────────
@@ -989,7 +990,7 @@ export default function DashboardPage() {
                 {translate("overview.eventCount", { count: activity.filter((a) => a.kind !== "usage").length })}
               </span>
               <Link
-                href="/function/tasks"
+                href={functionHref("/function/tasks")}
                 className="flex items-center gap-0.5 text-[10px] text-muted-foreground hover:text-foreground"
               >
                 {translate("overview.viewTasks")}
@@ -1052,7 +1053,7 @@ export default function DashboardPage() {
               {translate("overview.findings")}
             </div>
             <Link
-              href="/function/findings"
+              href={functionHref("/function/findings")}
               className="flex items-center gap-0.5 text-[10px] text-muted-foreground hover:text-foreground"
             >
               {translate("overview.all")}
@@ -1108,7 +1109,7 @@ export default function DashboardPage() {
               {translate("overview.taskCount", { count: tasks.length })}
             </span>
             <Link
-              href="/function/tasks"
+              href={functionHref("/function/tasks")}
               className="flex items-center gap-0.5 text-[10px] text-muted-foreground hover:text-foreground"
             >
               {translate("overview.all")}
@@ -1149,7 +1150,7 @@ export default function DashboardPage() {
                 return (
                   <tr key={t.id} className="border-b last:border-0 transition-colors hover:bg-muted/30">
                     <td className="max-w-xs px-4 py-3">
-                      <Link href={`/function/tasks/detail?id=${t.id}`} className="group flex flex-col">
+                      <Link href={functionHref(`/function/tasks/detail?id=${t.id}`)} className="group flex flex-col">
                         <span className="truncate font-medium group-hover:underline">{t.description}</span>
                         <span className="mt-0.5 truncate font-mono text-[10px] text-muted-foreground">{t.id}</span>
                       </Link>

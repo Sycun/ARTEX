@@ -15,6 +15,7 @@ function load(storage, fetch = async () => assert.fail("unexpected request")) {
   const getItem = typeof storage === "function" ? storage : (key) => (key in storage ? storage[key] : null);
   const exports = {};
   vm.runInNewContext(compiled, {
+    Headers,
     exports,
     process: { env: {} },
     URLSearchParams,
@@ -26,6 +27,7 @@ function load(storage, fetch = async () => assert.fail("unexpected request")) {
       if (id === "@/lib/mock/handler") return { mockHandle: () => assert.fail("unexpected mock request") };
       if (id === "@/lib/sse") return { SSEStream: class SSEStream {} };
       if (id === "@/i18n/config") return require("../i18n/config.ts");
+      if (id === "@/lib/workbench-path") return { requestProjectFromLocation: () => "" };
       throw new Error(`Unexpected runtime import: ${id}`);
     },
     fetch,

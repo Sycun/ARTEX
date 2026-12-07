@@ -1,4 +1,5 @@
 import { useParams, usePathname } from "next/navigation";
+
 import { toast } from "sonner";
 
 import { apiFetch } from "@/lib/api";
@@ -18,7 +19,12 @@ export class EntError extends Error {
 export async function ent<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (init?.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  const response = await apiFetch(`/api/enterprise${path}`, { cache: "no-store", ...init, headers, credentials: "same-origin" });
+  const response = await apiFetch(`/api/enterprise${path}`, {
+    cache: "no-store",
+    ...init,
+    headers,
+    credentials: "same-origin",
+  });
   const text = await response.text();
   const data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
   if (!response.ok) throw new EntError(response.status, data);
@@ -30,6 +36,7 @@ export type ProjectBrief = {
   code: string;
   name: string;
   role: string;
+  post?: string;
   duties: string[];
 };
 
@@ -106,18 +113,6 @@ export type Me = {
   contact_name: string;
 };
 
-const PROJECT_KEY = "artex_project";
-
-export function currentProject(): string {
-  if (typeof window === "undefined") return "";
-  return localStorage.getItem(PROJECT_KEY) ?? "";
-}
-
-export function setProject(id: string) {
-  if (!id || id === "_") return;
-  localStorage.setItem(PROJECT_KEY, id);
-}
-
 export function useEntParams<T extends Record<string, string | undefined>>(): T {
   const raw = useParams() as Record<string, string | undefined>;
   const pathname = usePathname() || (typeof window !== "undefined" ? window.location.pathname : "");
@@ -126,7 +121,7 @@ export function useEntParams<T extends Record<string, string | undefined>>(): T 
     if (v && v !== "_") out[k] = v;
   }
   const clean = pathname.replace(/\/+$/, "");
-  const projMatch = clean.match(/^\/enterprise\/p\/([^/]+)(?:\/[^/]+)*$/);
+  const projMatch = clean.match(/^\/(?:enterprise|workbench)\/p\/([^/]+)(?:\/[^/]+)*$/);
   if (projMatch && !out.projectId && projMatch[1] !== "_") {
     out.projectId = decodeURIComponent(projMatch[1]);
   }
@@ -144,10 +139,6 @@ export function useEntParams<T extends Record<string, string | undefined>>(): T 
   return out as T;
 }
 
-export function clearProject() {
-  localStorage.removeItem(PROJECT_KEY);
-}
-
 export function projectPath(projectId: string, suffix = "") {
   const base = `/enterprise/p/${projectId}`;
   return suffix ? `${base}/${suffix.replace(/^\//, "")}` : base;
@@ -163,7 +154,11 @@ export async function leaveEnterprise(next = "/login") {
     }
   }
   auth.clearStoredToken();
-  clearProject();
+  try {
+    localStorage.removeItem("artex_project");
+  } catch {
+    // Storage can be unavailable. The URL is the project source either way.
+  }
   window.location.href = next;
 }
 

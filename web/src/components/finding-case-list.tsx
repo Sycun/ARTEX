@@ -25,6 +25,7 @@ import type {
   FindingQuery,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { functionHref } from "@/lib/workbench-path";
 
 export function FindingSeverityCounts({
   counts,
@@ -95,7 +96,7 @@ export function FindingCaseMemberRow({
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <Link
           className="truncate font-medium hover:underline"
-          href={`/function/findings/detail?id=${id}${contextTask ? `&context_task=${contextTask}` : ""}`}
+          href={functionHref(`/function/findings/detail?id=${id}${contextTask ? `&context_task=${contextTask}` : ""}`)}
         >
           {findingDisplayName(f, ui("screen.54b89f90127458"))}
         </Link>
@@ -105,7 +106,9 @@ export function FindingCaseMemberRow({
       {f.inherited ? <Badge variant="outline">{ui("screen.44630dd91821d1")}</Badge> : null}
       <StatusBadge domain="finding" value={f.status} />
       <Button asChild variant="ghost" size="sm">
-        <Link href={`/function/findings/detail?id=${id}${contextTask ? `&context_task=${contextTask}` : ""}`}>
+        <Link
+          href={functionHref(`/function/findings/detail?id=${id}${contextTask ? `&context_task=${contextTask}` : ""}`)}
+        >
           {ui("screen.a08bfa0c50e289")}
         </Link>
       </Button>
@@ -226,7 +229,7 @@ function FindingReviewRunRow({ run: r }: { run: FindingCaseReviewRun }) {
           }[r.state]
         }
       </Badge>
-      <Link className="underline underline-offset-4" href={`/chat?c=${r.conversation_id}`}>
+      <Link className="underline underline-offset-4" href={functionHref(`/chat?c=${r.conversation_id}`)}>
         {ui("screen.7715a51ffbac9e")}
       </Link>
       {r.error ? <p className="w-full break-words text-destructive">{r.error}</p> : null}
@@ -513,7 +516,9 @@ export function FindingCaseFolder({
             <CardTitle className="truncate text-sm">
               <Link
                 className="hover:underline"
-                href={`/function/findings/case?id=${group.id}${contextTask ? `&context_task=${contextTask}` : ""}`}
+                href={functionHref(
+                  `/function/findings/case?id=${group.id}${contextTask ? `&context_task=${contextTask}` : ""}`,
+                )}
               >
                 {group.title}
               </Link>
@@ -528,7 +533,7 @@ export function FindingCaseFolder({
                 {presentation !== "task" && group.task_id ? (
                   <Link
                     className="max-w-full truncate hover:underline"
-                    href={`/function/tasks/detail?id=${group.task_id}`}
+                    href={functionHref(`/function/tasks/detail?id=${group.task_id}`)}
                     title={row.task_description}
                   >
                     {ui("screen.4ad24bbfb4ae24")}

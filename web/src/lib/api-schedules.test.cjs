@@ -27,6 +27,7 @@ vm.runInNewContext(
       if (id === "@/lib/mock/handler") return { mockHandle };
       if (id === "@/lib/sse") return { SSEStream: class SSEStream {} };
       if (id === "@/i18n/config") return require("../i18n/config.ts");
+      if (id === "@/lib/workbench-path") return { requestProjectFromLocation: () => "" };
       throw new Error(`Unexpected import: ${id}`);
     },
     fetch: () => {

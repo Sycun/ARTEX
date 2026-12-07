@@ -6,7 +6,7 @@ import Link from "next/link";
 
 import { Button } from "@/components/ui/button";
 import { apiFetch } from "@/lib/api";
-import { ent, sha256, useEntParams } from "@/lib/enterprise-api";
+import { ent, projectPath, sha256, useEntParams } from "@/lib/enterprise-api";
 
 type Finding = { id: number; title: string; severity: string; status: string; status_label: string };
 type Remediation = { total: number; open: number; doing: number; done: number; accepted: number; closed: number };
@@ -21,6 +21,7 @@ type Item = {
   issued_at: string;
   issuer_name: string;
   file_hash: string;
+  project_id?: string;
   task_id?: number;
   task_name?: string;
   findings: Finding[];
@@ -56,7 +57,7 @@ export function ConclusionDetailClientPage() {
     }
     const bytes = await response.arrayBuffer();
     const hash = await sha256(bytes);
-    const name = response.headers.get("content-disposition")?.match(/filename=\"?([^\";]+)\"?/)?.[1] || "签发版.md";
+    const name = response.headers.get("content-disposition")?.match(/filename="?([^";]+)"?/)?.[1] || "签发版.md";
     const url = URL.createObjectURL(new Blob([bytes]));
     const link = document.createElement("a");
     link.href = url;
@@ -118,7 +119,15 @@ export function ConclusionDetailClientPage() {
               </Button>
               {item.task_id ? (
                 <Button asChild size="sm" variant="outline">
-                  <Link href={`/function/tasks/detail?id=${item.task_id}`}>查看来源任务</Link>
+                  <Link
+                    href={
+                      item.project_id
+                        ? projectPath(item.project_id, `tasks/${item.task_id}`)
+                        : "/enterprise/conclusions"
+                    }
+                  >
+                    查看来源任务
+                  </Link>
                 </Button>
               ) : null}
             </div>

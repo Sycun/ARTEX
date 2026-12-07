@@ -15,6 +15,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
 import { api } from "@/lib/api";
 import type { FindingTrafficDetail, TrafficDetail } from "@/lib/types";
+import { functionHref } from "@/lib/workbench-path";
 
 function formatCapturedAt(value: number | string | null | undefined, ui: UITranslate) {
   if (value === null || value === undefined || value === "") return "";
@@ -104,7 +105,7 @@ export function TrafficEvidenceViewer({
       ),
       { findingId, bindingId: detail.binding.id },
     );
-    router.push("/function/repeater");
+    router.push(functionHref("/function/repeater"));
   }
 
   return (

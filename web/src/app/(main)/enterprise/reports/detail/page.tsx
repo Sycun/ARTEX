@@ -9,7 +9,7 @@ import { Page } from "@/components/enterprise/shell";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { apiFetch } from "@/lib/api";
-import { currentProject, EntError, ent, projectPath, sha256, useEntParams } from "@/lib/enterprise-api";
+import { EntError, ent, projectPath, sha256, useEntParams } from "@/lib/enterprise-api";
 
 type Version = {
   id: string;
@@ -57,7 +57,7 @@ function ReportDetail() {
   const [hash, setHash] = useState("");
   const [fileText, setFileText] = useState("");
   const [error, setError] = useState("");
-  const project = params.projectId || report?.project_id || currentProject();
+  const project = params.projectId || report?.project_id || "";
 
   async function load(reportID = id) {
     const next = await ent<Report>(`/reports/${reportID}`);

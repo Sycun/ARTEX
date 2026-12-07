@@ -249,15 +249,9 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 					}
 					return
 				}
-				if r.Method == http.MethodGet && (p == "/api/workers" || p == "/api/skill-gaps") {
-					if !actor.Platform() {
-						writeProductError(w, http.StatusForbidden, "forbidden", "仅平台管理员可访问", nil)
-						return
-					}
-					h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), actorKey{}, actor)))
-					return
-				}
-				if !enterpriseAllows(p) && !s.allowEnterpriseWorkbench(w, r, actor) {
+				actor.RequestProject = strings.TrimSpace(r.Header.Get("X-Artex-Project"))
+				if err := s.ent.Authorize(r.Context(), actor, r.Method, p, r.URL.Query()); err != nil {
+					writeEnt(w, err)
 					return
 				}
 				h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), actorKey{}, actor)))

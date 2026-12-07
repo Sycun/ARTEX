@@ -7,15 +7,7 @@ import Link from "next/link";
 import { OriginalApproval } from "@/components/enterprise/original-approval";
 import { Page } from "@/components/enterprise/shell";
 import { Button } from "@/components/ui/button";
-import {
-  currentProject,
-  ent,
-  getOriginalRequest,
-  type OriginalRequest,
-  projectPath,
-  setProject,
-  useEntParams,
-} from "@/lib/enterprise-api";
+import { ent, getOriginalRequest, type OriginalRequest, projectPath, useEntParams } from "@/lib/enterprise-api";
 
 type Todo = {
   id: string;
@@ -31,7 +23,7 @@ type Join = { id: string; receipt_no: string; purpose?: string; status_label: st
 
 export default function TodosPage() {
   const params = useEntParams<{ projectId?: string }>();
-  const project = params.projectId || currentProject();
+  const project = params.projectId || "";
   const [items, setItems] = useState<Todo[] | null>(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
@@ -90,9 +82,6 @@ export default function TodosPage() {
                       ? projectPath(item.project_id, `reports/${item.report_id}`)
                       : `/enterprise/reports/detail?id=${item.report_id}`
                   }
-                  onClick={() => {
-                    if (item.project_id) setProject(item.project_id);
-                  }}
                 >
                   打开报告
                 </Link>
@@ -101,7 +90,7 @@ export default function TodosPage() {
           </article>
         ))}
       </div>
-      {!currentProject() && <p className="text-sm text-muted-foreground">处理加入请求不会签发报告。</p>}
+      {!project && <p className="text-sm text-muted-foreground">处理加入请求不会签发报告。</p>}
     </Page>
   );
 }

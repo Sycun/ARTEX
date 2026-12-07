@@ -3,20 +3,20 @@
 import { useEffect, useState } from "react";
 
 import { Page } from "@/components/enterprise/shell";
-import { currentProject, ent, useEntParams } from "@/lib/enterprise-api";
+import { ent, useEntParams } from "@/lib/enterprise-api";
 
 type Asset = { name: string; observation: string; observed_at: string };
 type Summary = { findings: number };
 
 export default function AssetsPage() {
   const params = useEntParams<{ projectId?: string }>();
-  const project = params.projectId || currentProject();
+  const project = params.projectId || "";
   const [items, setItems] = useState<Asset[] | null>(null);
   const [findings, setFindings] = useState<number | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
     if (!project) {
-      setError("请先进入项目。");
+      window.location.replace("/enterprise");
       return;
     }
     void ent<{ items: Asset[] }>(`/projects/${project}/assets`)

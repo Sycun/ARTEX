@@ -3,9 +3,9 @@
 // a few fields the backend serializes differently (e.g. created_at as a unix int)
 // are passed through and formatted at the call site.
 
+import { LOCALE_STORAGE_KEY, resolveLocale } from "@/i18n/config";
 import { auth } from "@/lib/auth";
 import type { ChatMention } from "@/lib/chat-mentions";
-import { LOCALE_STORAGE_KEY, resolveLocale } from "@/i18n/config";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle, mockTaskFileURL } from "@/lib/mock/handler";
 import { SSEStream } from "@/lib/sse";
@@ -145,6 +145,7 @@ import type {
   WorkspaceFile,
   WorkspaceListing,
 } from "@/lib/types";
+import { requestProjectFromLocation } from "@/lib/workbench-path";
 
 /**
  * Read a download name from Content-Disposition. RFC 5987's filename* is
@@ -174,7 +175,17 @@ let basicAuthProbe: Promise<void> | null = null;
 // Keep the admin token and collapse concurrent failures into one reload.
 export async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
   if (basicAuthReloading) throw new Error("访问验证已过期，正在重新验证");
-  const response = await fetch(input, init);
+  // 归一化成普通对象再交给 fetch：调用方可能传 plain object、数组或 Headers（ent()），
+  // 且保留原始大小写，便于测试与代理按原样读取。
+  const source = init?.headers;
+  const headers: Record<string, string> = {};
+  if (source instanceof Headers) source.forEach((value, key) => (headers[key] = value));
+  else if (Array.isArray(source)) for (const [key, value] of source) headers[key] = value;
+  else if (source) Object.assign(headers, source);
+  const project = requestProjectFromLocation();
+  if (project && !Object.keys(headers).some((key) => key.toLowerCase() === "x-artex-project"))
+    headers["X-Artex-Project"] = project;
+  const response = await fetch(input, { ...init, headers });
   if (basicAuthReloading) throw new Error("访问验证已过期，正在重新验证");
   if (response.status === 401 && response.headers.get("X-Artex-Auth") === "basic") {
     basicAuthReloading = true;
@@ -292,7 +303,11 @@ function changesTargetGatePosture(method: string | undefined, path: string): boo
 export async function http<T>(path: string, init?: RequestInit): Promise<T> {
   if (MOCK) {
     const result = await mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
-    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && changesTargetGatePosture(init?.method, path)) {
+    if (
+      typeof window !== "undefined" &&
+      typeof window.dispatchEvent === "function" &&
+      changesTargetGatePosture(init?.method, path)
+    ) {
       window.dispatchEvent(new Event(TARGET_GATE_POSTURE_REFRESH_EVENT));
     }
     return result;
@@ -332,7 +347,11 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new ApiError(message, code, params, r.status);
   }
-  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function" && changesTargetGatePosture(init?.method, path)) {
+  if (
+    typeof window !== "undefined" &&
+    typeof window.dispatchEvent === "function" &&
+    changesTargetGatePosture(init?.method, path)
+  ) {
     window.dispatchEvent(new Event(TARGET_GATE_POSTURE_REFRESH_EVENT));
   }
   if (r.status === 204) return undefined as T;
@@ -575,7 +594,12 @@ export const api = {
     interceptRules?: AssetInterceptRuleInput[];
     credentials?: TaskCredentialInput[];
     schedule?: ScheduleInput;
-    proxyRoute?: { mode: "inherit" | "direct" | "pool" | "proxy"; proxy_pool_id?: string; proxy_url?: string; note?: string };
+    proxyRoute?: {
+      mode: "inherit" | "direct" | "pool" | "proxy";
+      proxy_pool_id?: string;
+      proxy_url?: string;
+      note?: string;
+    };
   }) =>
     post<Task>("/tasks", {
       name: input.name ?? "",

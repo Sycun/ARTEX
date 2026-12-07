@@ -12,6 +12,7 @@ const compiled = ts.transpileModule(fs.readFileSync(path.join(__dirname, "api.ts
 function client(fetch) {
   const exports = {};
   vm.runInNewContext(compiled, {
+    Headers,
     exports,
     process: { env: {} },
     URLSearchParams,
@@ -22,6 +23,7 @@ function client(fetch) {
       if (id === "@/lib/mock/handler") return { mockHandle: () => assert.fail("unexpected demo request") };
       if (id === "@/lib/sse") return { SSEStream: class SSEStream {} };
       if (id === "@/i18n/config") return require("../i18n/config.ts");
+      if (id === "@/lib/workbench-path") return { requestProjectFromLocation: () => "" };
       throw new Error(`Unexpected runtime import: ${id}`);
     },
     fetch,
@@ -33,7 +35,7 @@ test("version queries carry the admin token and request fresh results after rest
   const versions = ["v1.0.0", "v1.0.1"];
   const api = client(async (url, init) => {
     assert.equal(url, "/api/version");
-    assert.equal(init.headers.Authorization, "Bearer test-admin-token");
+    assert.equal(new Headers(init.headers).get("Authorization"), "Bearer test-admin-token");
     assert.equal(init.cache, "no-store");
     return { ok: true, status: 200, json: async () => ({ version: versions.shift() }) };
   });

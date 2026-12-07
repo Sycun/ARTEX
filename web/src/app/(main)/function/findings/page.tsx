@@ -50,7 +50,6 @@ import { findingDisplayName } from "@/lib/finding-label";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { updateQuery } from "@/lib/navigation";
 import { SEVERITY_FILTER_OPTIONS, statusMeta } from "@/lib/status";
-import { useActiveCompany } from "@/stores/company/company-store";
 import type {
   ActiveFindingRetest,
   Finding,
@@ -62,6 +61,8 @@ import type {
   Severity,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { functionHref } from "@/lib/workbench-path";
+import { useActiveCompany } from "@/stores/company/company-store";
 
 import { AssetTree, assetPathOf } from "./_components/asset-tree";
 import {
@@ -1412,7 +1413,7 @@ export default function FindingsPage() {
                         {group.task_id !== null && (
                           <Button size="icon-sm" variant="ghost" asChild>
                             <Link
-                              href={`/function/tasks/detail?id=${group.task_id}`}
+                              href={functionHref(`/function/tasks/detail?id=${group.task_id}`)}
                               aria-label={ui("screen.d0f996cde6afde", { v0: group.task_id })}
                             >
                               <ArrowUpRightIcon />

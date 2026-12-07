@@ -7,6 +7,18 @@ import (
 	"testing"
 )
 
+func TestDynamicExportShell(t *testing.T) {
+	if got := dynamicExportShell("workbench/p/proj-1/tasks/detail"); got != "workbench/p/_/tasks/detail/index.html" {
+		t.Fatalf("workbench shell = %s", got)
+	}
+	if got := dynamicExportShell("enterprise/p/proj-1/tasks/15"); got != "enterprise/p/_/tasks/_/index.html" {
+		t.Fatalf("enterprise task shell = %s", got)
+	}
+	if got := dynamicExportShell("function/tasks"); got != "" {
+		t.Fatalf("community path mapped to %s", got)
+	}
+}
+
 func TestStaticCacheAndGzip(t *testing.T) {
 	html := httptest.NewRecorder()
 	writeStaticBody(html, httptest.NewRequest(http.MethodGet, "/", nil), "enterprise/p/_/index.html", []byte("<html>ok</html>"))

@@ -57,6 +57,7 @@ import { api } from "@/lib/api";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import type { TrafficDetail, TrafficExchange, TrafficHost, TrafficResp } from "@/lib/types";
 import { cn, copyText } from "@/lib/utils";
+import { functionHref } from "@/lib/workbench-path";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
 function fmtTime(ts: string, ui: UITranslate) {
@@ -427,7 +428,7 @@ export function TrafficHistory({ taskId }: { taskId?: string }) {
       if (imported) {
         toast.success(ui("screen.088cfdca89e540", { v0: imported }));
         setSelected(null);
-        router.push("/function/repeater");
+        router.push(functionHref("/function/repeater"));
       }
     } finally {
       importLock.current = false;

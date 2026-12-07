@@ -51,6 +51,7 @@ import { toast } from "sonner";
 
 import { AssetInterceptRulesEditor } from "@/components/asset-intercept-rules-editor";
 import { DateSelect } from "@/components/date-select";
+import { useWorkbench, WorkbenchBanner } from "@/components/enterprise/workbench";
 import {
   EMPTY_PROXY_ROUTE_DRAFT,
   type ProxyRouteDraft,
@@ -132,7 +133,6 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { WorkbenchBanner, useWorkbench } from "@/components/enterprise/workbench";
 import { useQueryState } from "@/hooks/use-query-state";
 import { taskError } from "@/i18n/task-runtime";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
@@ -155,6 +155,7 @@ import type {
 } from "@/lib/types";
 import { MAX_TASK_REMARK_RUNES, MAX_TASK_WORKER_COUNT, parseWorkerCountInput } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { functionHref } from "@/lib/workbench-path";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
 // fmtBytes renders a human file size for the upload manifest.
@@ -1500,7 +1501,7 @@ const TaskRow = React.memo(function TaskRow({
       </TableCell>
       <TableCell className={cn("text-muted-foreground max-w-40", !visibleColumns.description && "hidden")}>
         <Link
-          href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
+          href={functionHref(`/function/tasks/detail?id=${encodeURIComponent(task.id)}`)}
           className="block truncate rounded-sm hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           title={task.description}
         >
@@ -1618,11 +1619,16 @@ const TaskRow = React.memo(function TaskRow({
         <div className="flex items-center justify-end gap-0.5">
           <TaskGlobalAssetsAction task={task} onToggle={onToggleGlobalAssets} />
           {onProxyUpdated && (
-            <TaskProxyPopoverControl taskId={task.id} proxyRoute={task.proxy_route} iconOnly onUpdated={onProxyUpdated} />
+            <TaskProxyPopoverControl
+              taskId={task.id}
+              proxyRoute={task.proxy_route}
+              iconOnly
+              onUpdated={onProxyUpdated}
+            />
           )}
           <TaskActionTooltip label={translate("taskUI.viewTask")} description={translate("taskUI.viewTaskHelp")}>
             <Button size="icon" variant="ghost" asChild aria-label={translate("taskUI.viewTask")}>
-              <Link href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}>
+              <Link href={functionHref(`/function/tasks/detail?id=${encodeURIComponent(task.id)}`)}>
                 <EyeIcon />
               </Link>
             </Button>
@@ -1730,7 +1736,7 @@ function TaskNameEditor({ task, onRename }: { task: Task; onRename: (task: Task,
   return (
     <div className="flex min-w-0 items-center gap-1">
       <Link
-        href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`}
+        href={functionHref(`/function/tasks/detail?id=${encodeURIComponent(task.id)}`)}
         className="min-w-0 truncate rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         title={task.name?.trim() ? task.name : task.description}
       >
@@ -3215,7 +3221,10 @@ function DraggableCategoryTask({ task, disabled, moving }: { task: Task; disable
       </ItemMedia>
       <ItemContent className="min-w-0">
         <ItemTitle className="w-full min-w-0">
-          <Link href={`/function/tasks/detail?id=${encodeURIComponent(task.id)}`} className="truncate hover:underline">
+          <Link
+            href={functionHref(`/function/tasks/detail?id=${encodeURIComponent(task.id)}`)}
+            className="truncate hover:underline"
+          >
             {task.name?.trim() || task.description || translate("taskUI.taskId", { id: task.id })}
           </Link>
         </ItemTitle>
@@ -3741,7 +3750,8 @@ function CreateTaskSheet({
             ? {
                 mode: proxyRoute.mode,
                 proxy_pool_id: proxyRoute.mode === "proxy" ? proxyRoute.proxy_pool_id || undefined : undefined,
-                proxy_url: proxyRoute.mode === "proxy" && !proxyRoute.proxy_pool_id ? proxyRoute.proxy_url.trim() : undefined,
+                proxy_url:
+                  proxyRoute.mode === "proxy" && !proxyRoute.proxy_pool_id ? proxyRoute.proxy_url.trim() : undefined,
               }
             : undefined,
       });

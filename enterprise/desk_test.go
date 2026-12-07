@@ -126,7 +126,7 @@ func TestDeskConnectsEmployeeReviewAndLeader(t *testing.T) {
 	memberB := svc.mustSession(t, UserMemberB)
 
 	employeeHome, err := svc.Entry(ctx, analyst)
-	if err != nil || employeeHome.Kind != "workbench" || employeeHome.Href != "/function/tasks" || employeeHome.ProjectName != "门户整改" {
+	if err != nil || employeeHome.Kind != "workbench" || employeeHome.Href != "/workbench/p/"+employeeHome.ProjectID+"/tasks" || employeeHome.ProjectName != "门户整改" {
 		t.Fatalf("employee entry=%+v err=%v", employeeHome, err)
 	}
 	leaderHome, err := svc.Entry(ctx, leader)
@@ -138,12 +138,18 @@ func TestDeskConnectsEmployeeReviewAndLeader(t *testing.T) {
 		t.Fatalf("reviewer entry=%+v err=%v", reviewHome, err)
 	}
 	analyst, err = svc.TouchSession(ctx, analyst.SessionID)
-	if err != nil || analyst.SessionProject == "" {
-		t.Fatalf("employee project was not stored: %+v %v", analyst, err)
+	if err != nil || analyst.SessionProject != "" {
+		t.Fatalf("session still stored a project: %+v %v", analyst, err)
 	}
+	analyst.RequestProject = employeeHome.ProjectID
 	if _, err := svc.TaskAccess(ctx, analyst, pack.TaskID, true); err != nil {
 		t.Fatal(err)
 	}
+	analyst.RequestProject = "other-project"
+	if _, err := svc.TaskAccess(ctx, analyst, pack.TaskID, true); err == nil {
+		t.Fatal("request project did not hide the task")
+	}
+	analyst.RequestProject = employeeHome.ProjectID
 	if _, err := svc.TaskAccess(ctx, memberB, pack.TaskID, false); err == nil {
 		t.Fatal("project B employee read project A task")
 	}

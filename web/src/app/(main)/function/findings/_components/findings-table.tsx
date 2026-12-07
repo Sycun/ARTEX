@@ -52,6 +52,7 @@ import type {
   Severity,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { functionHref } from "@/lib/workbench-path";
 
 export const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
 
@@ -279,7 +280,7 @@ export function FindingsTable({
                   <div className="flex min-w-0 flex-col gap-0.5">
                     {f.finding_id ? (
                       <Link
-                        href={`/function/findings/detail?id=${f.finding_id}`}
+                        href={functionHref(`/function/findings/detail?id=${f.finding_id}`)}
                         onClick={(e) => e.stopPropagation()}
                         className="truncate font-medium hover:text-primary hover:underline"
                         title={ui("screen.232a97b3cf149e")}
@@ -340,7 +341,7 @@ export function FindingsTable({
                 <TableCell>
                   {f.task_id ? (
                     <Link
-                      href={`/function/tasks/detail?id=${f.task_id}`}
+                      href={functionHref(`/function/tasks/detail?id=${f.task_id}`)}
                       onClick={(e) => e.stopPropagation()}
                       className="inline-flex max-w-full items-center gap-1 text-primary hover:underline"
                       title={f.task_description}
@@ -357,7 +358,10 @@ export function FindingsTable({
                   <div className="flex items-center gap-1">
                     {retest ? (
                       <Button asChild size="sm" variant="ghost">
-                        <Link href={`/chat?c=${retest.conversation_id}`} title={ui("screen.5a43849420b2d1")}>
+                        <Link
+                          href={functionHref(`/chat?c=${retest.conversation_id}`)}
+                          title={ui("screen.5a43849420b2d1")}
+                        >
                           <Spinner data-icon="inline-start" />
                           {ui("screen.9426ed1cf45977")}
                         </Link>
@@ -622,7 +626,7 @@ function FindingFolderTableRows({
               <Link
                 className="truncate font-medium hover:text-primary hover:underline"
                 title={group.title}
-                href={`/function/findings/case?id=${group.id}`}
+                href={functionHref(`/function/findings/case?id=${group.id}`)}
               >
                 {group.title}
               </Link>
@@ -646,7 +650,7 @@ function FindingFolderTableRows({
             <Link
               className="inline-flex max-w-full items-center gap-1 text-primary hover:underline"
               title={taskLabel}
-              href={`/function/tasks/detail?id=${group.task_id}`}
+              href={functionHref(`/function/tasks/detail?id=${group.task_id}`)}
             >
               <span className="truncate">{taskLabel}</span>
               <ArrowUpRightIcon className="size-3 shrink-0" />
@@ -660,7 +664,7 @@ function FindingFolderTableRows({
         </TableCell>
         <TableCell>
           <Button asChild size="sm" variant="ghost">
-            <Link href={`/function/findings/case?id=${group.id}`}>{ui("screen.37707567ad4c9b")}</Link>
+            <Link href={functionHref(`/function/findings/case?id=${group.id}`)}>{ui("screen.37707567ad4c9b")}</Link>
           </Button>
         </TableCell>
       </TableRow>
