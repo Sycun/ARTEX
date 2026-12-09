@@ -145,6 +145,18 @@ WHERE `+targetPinScope+` AND host=$3 AND port IN ($4, 0) AND status='active'
 ORDER BY port DESC`, scope.TaskID, scope.ConversationID, host, port)
 }
 
+// ActiveTargetPinsForHost returns the active pins of scope on host, on any
+// port. A DNS lookup has no port, so a pin on one port of the name approves
+// the lookup the same way a pin on any port already covers the name.
+func (d *DB) ActiveTargetPinsForHost(scope TargetScopeRef, host string) ([]*TargetPin, error) {
+	if err := scope.check(); err != nil {
+		return nil, err
+	}
+	return queryTargetPins(d, `SELECT `+targetPinCols+` FROM target_pins
+WHERE `+targetPinScope+` AND host=$3 AND status='active'
+ORDER BY port DESC`, scope.TaskID, scope.ConversationID, host)
+}
+
 // ListTargetPins returns every pin of scope in any state, newest first.
 func (d *DB) ListTargetPins(scope TargetScopeRef) ([]*TargetPin, error) {
 	if err := scope.check(); err != nil {

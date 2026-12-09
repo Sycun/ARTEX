@@ -36,6 +36,15 @@ func captureRun(ctx context.Context, opts agentcore.Options, input string, emit 
 // the worker's accumulated context after the main run hit max_turns).
 func captureRunSession(ctx context.Context, s *agentcore.Session, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
 	ctx = WithStopTracker(ctx)
+	ctx, cancelFail := context.WithCancelCause(ctx)
+	defer cancelFail(nil)
+	// The failure-loop guard is worker-only (WithFailLoopGuard): the engine
+	// settles a worker's ErrFailLoopDetected into an operator handoff. The
+	// other runs sharing this capture path keep their KindResult bookkeeping.
+	var failDet *failLoopDetector
+	if failLoopGuardFromContext(ctx) {
+		failDet = newFailLoopDetector()
+	}
 	ctx, auditTrace := intercept.WithTrace(ctx, input, approvalHistory(s.Messages()))
 	defer auditTrace.Finish()
 	var reason harness.TerminalReason
@@ -99,6 +108,7 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			in := string(ev.ToolUse.Input)
 			lastTool.start(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			auditTrace.Start(ev.ToolUse.ID, ev.ToolUse.Name, ev.ToolUse.Input)
+			failDet.onToolUse(ev.ToolUse.ID, ev.ToolUse.Name, in)
 			rec(db.Activity{Kind: "tool_use", Tool: ev.ToolUse.Name, ToolUseID: ev.ToolUse.ID,
 				Summary: ev.ToolUse.Name + " " + firstLine(in, 200), Detail: in})
 		case harness.KindToolResult:
@@ -111,6 +121,10 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 			auditTrace.Complete(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError)
 			rec(db.Activity{Kind: "tool_result", Tool: toolNames[ev.ToolResult.ToolUseID], ToolUseID: ev.ToolResult.ToolUseID,
 				IsError: ev.ToolResult.IsError, Summary: firstLine(out, 200), Detail: out})
+			if ferr := failDet.onToolResult(ev.ToolResult.ToolUseID, out, ev.ToolResult.IsError); ferr != nil {
+				cancelFail(ferr)
+				return finalText, reason, ferr
+			}
 		case harness.KindText:
 			addDelta("text", ev.Text)
 		case harness.KindThinking:

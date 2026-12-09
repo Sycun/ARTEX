@@ -96,11 +96,9 @@ func wireAgentAugment(pg *db.DB, skillDir, defaultWorkDir string, hostTools func
 					mcpWorkDir = defaultWorkDir
 				}
 				dial, shared := m, false
-				if agent.SandboxRequired() && (m.Transport == "" || m.Transport == "stdio") {
-					log.Printf("[sandbox] skipping local stdio MCP %q on panel (ARTEX_SANDBOX=required: panel never runs local agent subprocesses)", m.Name)
-					continue
-				}
-				if browser != nil && isSharedBrowserMCP(m) {
+				// stdio MCP in required mode is not started on the panel. connectMCP
+				// sends it to the task container; shared-browser setup stays on the panel.
+				if browser != nil && !sandboxBlocksStdioMCP(m) && isSharedBrowserMCP(m) {
 					if agent.SandboxRequired() && !sharedBrowserAllowedInSandbox(ctx, m) {
 						log.Printf("[sandbox] skipping direct-network shared browser MCP %q (ARTEX_SANDBOX=required requires target_gate=on or explicit browser/egress proxy)", m.Name)
 						continue

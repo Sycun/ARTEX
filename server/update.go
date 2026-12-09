@@ -7,7 +7,10 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -202,6 +205,25 @@ func (h *updateHub) subscribe() (<-chan updateProgress, func()) {
 	}
 }
 
+// detectDeployDir derives the host deploy directory from ARTEX_HOST_DATA_DIR
+// (the standard layout is <deploy_dir>/data). It returns "" unless the path is
+// absolute, not the example placeholder, and the last element is "data".
+func detectDeployDir(hostDataDir string) string {
+	raw := strings.TrimSpace(hostDataDir)
+	if raw == "" {
+		return ""
+	}
+	clean := filepath.Clean(raw)
+	if !filepath.IsAbs(clean) || clean == "/path/to/ARTEX/data" || filepath.Base(clean) != "data" {
+		return ""
+	}
+	dir := filepath.Dir(clean)
+	if dir == "" || dir == "/" || dir == "." {
+		return ""
+	}
+	return dir
+}
+
 // updateCheck 查询 GitHub 上的最新正式版并与当前版本比较。
 //
 // 前端也会直连 api.github.com（GitHub 的 CORS 是 *），但**以本接口为准**：
@@ -224,6 +246,14 @@ func (s *Server) updateCheck(w http.ResponseWriter, r *http.Request) {
 		"repo":        selfupdate.Repo,
 		"boot_notice": boot.Detail,
 		"rolled_back": boot.RolledBack,
+	}
+	if mode == "docker" {
+		// ARTEX_TAG is informational. Enterprise compose pins
+		// ARTEX_ENTERPRISE_DIGEST and does not follow this tag.
+		out["deploy_tag"] = strings.TrimSpace(os.Getenv("ARTEX_TAG"))
+		if dir := detectDeployDir(os.Getenv("ARTEX_HOST_DATA_DIR")); dir != "" {
+			out["deploy_dir"] = dir
+		}
 	}
 
 	// 顶栏提示走缓存（默认）；用户点"检查更新"时带 force=1 强制回源。

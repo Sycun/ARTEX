@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/mcp"
 	"github.com/Autumn-27/norma/permission"
@@ -105,11 +107,17 @@ func newStdioMCPClient(ctx context.Context, server, workDir, command string, env
 	if strings.TrimSpace(workDir) != "" {
 		cmd.Dir = workDir
 	}
-	if len(env) > 0 {
-		cmd.Env = os.Environ()
-		for k, v := range env {
-			cmd.Env = append(cmd.Env, k+"="+v)
-		}
+	var extraEnv []string
+	if tmpDir := strings.TrimSpace(agent.RunInfoFrom(ctx).TmpDir); tmpDir != "" {
+		extraEnv = append(extraEnv, toolguard.TempEnvForDir(tmpDir)...)
+	} else if strings.TrimSpace(workDir) != "" {
+		extraEnv = toolguard.EnsureTempEnv(workDir, nil)
+	}
+	for k, v := range env {
+		extraEnv = append(extraEnv, k+"="+v)
+	}
+	if len(extraEnv) > 0 {
+		cmd.Env = toolguard.MergeEnv(os.Environ(), extraEnv)
 	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

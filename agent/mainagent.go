@@ -131,8 +131,9 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	base := append(tsx.DropCoverageTools(tsx.MainAgentTools()), guardedDefaultTools(m.workDir)...)
 	// 本任务的工作目录 <workDir>/tasks/<taskID>，先建好。
 	mainDir := ensureRunDir(m.workDir, taskID, 0)
+	tmpDir := ensureTaskTmpDir(m.workDir, taskID)
 	ctx = intercept.WithReviewWorkingDirectory(ctx, mainDir)
-	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), WorkDir: mainDir})
+	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), WorkDir: mainDir, TmpDir: tmpDir})
 	tools, def, cleanup := AugmentTools(ctx, "mainagent", base)
 	defer cleanup()
 	system, boundary := deferredSystemWithLang(mainAgentSystem(goal, m.workDir, mainDir), def, m.outputLang)
@@ -158,8 +159,8 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		BraveSearchAPIKey:  m.webSearch.BraveKey,
 		TavilySearchAPIKey: m.webSearch.TavilyKey,
 		WebSearchProxy:     m.webSearch.Proxy,
-		BashEnv:            proxyEnv(proxyAddr, m.proxyCACert), // Bash 子命令默认走代理+信任 CA
-		WorkingDir:         mainDir,                            // 本任务工作目录 <workDir>/tasks/<taskID>
+		BashEnv:            isolatedTempEnv(proxyEnv(proxyAddr, m.proxyCACert), tmpDir), // Bash 子命令默认走代理+信任 CA+任务隔离临时目录
+		WorkingDir:         mainDir,                                                     // 本任务工作目录 <workDir>/tasks/<taskID>
 		ToolOutputDir:      TaskToolOutputDir(m.workDir, taskID, mainDir),
 		MaxTurns:           m.maxTurns,                             // 0 = unlimited (configurable in agent management)
 		Compaction:         compactionConfig(m.compactionWindow()), // long chats stay within the window

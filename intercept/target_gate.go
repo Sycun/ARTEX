@@ -40,6 +40,9 @@ type targetStore interface {
 	// ActivePins returns the active pins that may cover (host, port) in scope,
 	// the pin on the exact port first.
 	ActivePins(scope db.TargetScopeRef, host string, port int) ([]*db.TargetPin, error)
+	// ActiveHostPins returns the active pins of scope on host, on any port.
+	// A DNS lookup has no port, so a pin on any port of the name approves it.
+	ActiveHostPins(scope db.TargetScopeRef, host string) ([]*db.TargetPin, error)
 	// EgressGrants returns the normalized egress entries an operator approved
 	// for the scope's task: its approved task_scope rows and the entries
 	// frozen by approved company grants. Task allow rules play no role in the
@@ -67,6 +70,10 @@ func (s dbTargetStore) BlockRules(scope db.TargetScopeRef) ([]db.AssetInterceptR
 
 func (s dbTargetStore) ActivePins(scope db.TargetScopeRef, host string, port int) ([]*db.TargetPin, error) {
 	return s.d.ActiveTargetPins(scope, host, port)
+}
+
+func (s dbTargetStore) ActiveHostPins(scope db.TargetScopeRef, host string) ([]*db.TargetPin, error) {
+	return s.d.ActiveTargetPinsForHost(scope, host)
 }
 
 func (s dbTargetStore) EgressGrants(scope db.TargetScopeRef) ([]db.ScopeEgress, error) {
@@ -130,6 +137,40 @@ type targetCheck struct {
 	fresh bool
 	// checked is what the run decided about each target, read by dialTarget.
 	checked []*checkedTarget
+	// preresolved, when set, is consulted by resolve before any real lookup:
+	// the sandbox egress policy already resolved and validated this exact
+	// host:port, so resolve reuses that answer.
+	preresolved *preresolvedTarget
+}
+
+// preresolvedTarget is a (host, port) -> already-validated addresses pair
+// that resolve returns instead of doing a real lookup.
+type preresolvedTarget struct {
+	host string
+	port int
+	ips  []string
+}
+
+// namePinned reports whether an active pin of the scope holds the name on any port.
+func (c *targetCheck) namePinned(host string) (bool, error) {
+	pins, err := c.i.targets.ActiveHostPins(c.ref, host)
+	if err != nil {
+		return false, err
+	}
+	return len(pins) > 0, nil
+}
+
+// nameApproved reports whether something already approved the name of ct, so
+// that it may be resolved: a stored exemption on the exact host and port, an
+// operator-approved egress grant, or an active pin of the scope on any port
+// of the name. LookupAllowed, whose target has no port, also takes a stored
+// exemption on any port (exemptions.storedName).
+func (c *targetCheck) nameApproved(ct *checkedTarget, ex exemptions, grants []db.ScopeEgress) (bool, error) {
+	pinned, err := c.namePinned(ct.Host)
+	if err != nil {
+		return false, err
+	}
+	return pinned || ex.stored[db.TargetKey(ct.Host, ct.Port)] || scopeGrantCover(grants, ct), nil
 }
 
 // What let a target pass, recorded in checkedTarget.cover.
@@ -338,6 +379,13 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 
 // resolve fills the addresses of a name. fresh skips the cache.
 func (c *targetCheck) resolve(ct *checkedTarget, fresh bool) {
+	if p := c.preresolved; p != nil && p.host == ct.Host && p.port == ct.Port {
+		// Already resolved and validated by the sandbox egress policy for
+		// this exact host:port. A mismatched port or a different host falls
+		// through to an ordinary lookup.
+		ct.ips, ct.resolver, ct.resolvedAt, ct.err = p.ips, "sandbox-policy", time.Now(), nil
+		return
+	}
 	ct.resolver = c.i.resolve.name()
 	res, err := c.i.resolve.lookup(c.ctx, ct.Host, fresh)
 	ct.ips, ct.resolvedAt, ct.err = res.ips, res.at, err

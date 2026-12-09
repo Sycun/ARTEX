@@ -33,6 +33,22 @@ export const auth = {
     document.cookie = `${TOKEN_KEY}=; path=/; max-age=0`;
   },
 
+  // logout asks the server to clear the session cookie, then drops the local
+  // copy. Community JWTs have no server-side row, so a token copied elsewhere
+  // stays valid until it expires. Enterprise OIDC uses leaveEnterprise instead.
+  async logout(): Promise<void> {
+    const token = auth.getToken();
+    try {
+      await fetch("/api/auth/logout", {
+        method: "POST",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+    } catch {
+      // The browser session is still cleared below.
+    }
+    auth.clearToken();
+  },
+
   clearStoredToken(): void {
     localStorage.removeItem(TOKEN_KEY);
   },

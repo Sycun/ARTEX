@@ -13,6 +13,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/toolguard"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
@@ -337,6 +338,41 @@ func EnsureRunDir(base string, taskID, intentID int64) string {
 	return ensureRunDir(base, taskID, intentID)
 }
 
+// ensureTaskTmpDir creates <base>/tasks/<taskID>/.tmp, shared by that task's
+// local planner, main agent, and workers and not by any other task. The run-dir
+// maker owns only this leaf, so a privilege-dropped executor can write it
+// without the maker resetting sibling run directories.
+func ensureTaskTmpDir(base string, taskID int64) string {
+	dir := filepath.Join(base, "tasks", strconv.FormatInt(taskID, 10), ".tmp")
+	if runDirMaker != nil {
+		if err := runDirMaker(base, dir); err != nil {
+			log.Printf("[agent] temp directory creation failed (%s): %v", dir, err)
+		}
+		return dir
+	}
+	_ = os.MkdirAll(dir, 0o775)
+	return dir
+}
+
+// ensureSessionTmpDir creates <sessionWorkDir>/.tmp. It does not use the run-dir
+// maker: that walk would chmod the session directory itself back to a root-only
+// mode. A setgid session directory lets this 0775 directory inherit the executor group.
+func ensureSessionTmpDir(sessionWorkDir string) string {
+	dir := filepath.Join(sessionWorkDir, ".tmp")
+	_ = os.MkdirAll(dir, 0o775)
+	return dir
+}
+
+// isolatedTempEnv appends a private temp directory for local Bash. Sandbox mode
+// forwards BashEnv into the worker container, which already sets TMPDIR=/tmp,
+// so a host path must not override it.
+func isolatedTempEnv(env []string, tmpDir string) []string {
+	if SandboxRequired() || tmpDir == "" {
+		return env
+	}
+	return append(env, toolguard.TempEnvForDir(tmpDir)...)
+}
+
 // EnsureSessionDir creates the chat run directory <base>/sessions/<sessionID> the
 // way ensureRunDir creates a task one, and returns it.
 func EnsureSessionDir(base, sessionID string) string {
@@ -490,6 +526,9 @@ func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int
 }
 
 func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
+	// Worker-only: three identical deterministic tool failures pause the intent
+	// for operator input. The engine settles ErrFailLoopDetected for this run.
+	ctx = WithFailLoopGuard(ctx)
 	tsx := NewToolSet(ts, name)
 	tsx.SetFindingRecorder(w.findingRecorder)
 	tsx.SetTriageClient(w.triage)
@@ -512,10 +551,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	base = append(base, defaultToolsExcept(w.workDir, "MultiEdit", "Glob", "Grep")...)
 	// 本次意图的专属工作目录 <workDir>/tasks/<taskID>/i<intentID>，引擎侧先建好。
 	runDir := ensureRunDir(w.workDir, taskID, intent.ID)
+	tmpDir := ensureTaskTmpDir(w.workDir, taskID)
 	// The run-wide intent is not the current tool action. Do not forward it or
 	// inherit a parent run's background into the action reviewer.
 	ctx = intercept.WithReviewContext(ctx, runDir, intercept.ReviewBackground{})
-	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID, WorkDir: runDir})
+	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID, WorkDir: runDir, TmpDir: tmpDir})
 	tools, def, cleanup := AugmentTools(ctx, "worker", base)
 	defer cleanup()
 
@@ -587,7 +627,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		TavilySearchAPIKey: w.webSearch.TavilyKey,
 		WebSearchProxy:     w.webSearch.Proxy,
 		// Bash 子命令的 HTTP 默认走记录代理 + 信任其 CA（工具无需 -x/-k）。
-		BashEnv:    proxyEnv(proxyAddr, w.proxyCACert),
+		BashEnv:    isolatedTempEnv(proxyEnv(proxyAddr, w.proxyCACert), tmpDir),
 		WorkingDir: runDir,
 		MaxTurns:   w.turnCap(ctx), // 0 = unlimited; an intent budget clamps it when one is set
 		// 墙钟预算,轮边界判,不打断半路;0 = 不限。有任务级 deadline 时夹逼到 min(自身预算,

@@ -621,9 +621,11 @@ func workerBaseEnv(proxyIP string) [][2]string {
 	socksURL := "socks5h://" + net.JoinHostPort(proxyIP, strconv.Itoa(DefaultSocksPort))
 	return [][2]string{
 		{"PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"},
-		{"HOME", "/home/exec"}, {"LANG", "C.UTF-8"}, {"TERM", "xterm"},
+		{"HOME", "/home/exec"}, {"TMPDIR", "/tmp"}, {"TEMP", "/tmp"}, {"TMP", "/tmp"},
+		{"LANG", "C.UTF-8"}, {"TERM", "xterm"},
 		{"HTTP_PROXY", proxyURL}, {"HTTPS_PROXY", proxyURL}, {"ALL_PROXY", socksURL}, {"NO_PROXY", "localhost,127.0.0.1"},
 		{"http_proxy", proxyURL}, {"https_proxy", proxyURL}, {"all_proxy", socksURL}, {"no_proxy", "localhost,127.0.0.1"},
+		{"PYTHONPYCACHEPREFIX", WorkerPycachePrefix}, {"PYTHONDONTWRITEBYTECODE", "1"}, {"PYTHONNOUSERSITE", "1"},
 	}
 }
 
@@ -654,12 +656,18 @@ func (b *KubernetesBackend) workerPodObj(name string, kt *kubeTask) map[string]a
 			map[string]any{"name": "data", "mountPath": "/workspace", "subPath": path.Join(b.cfg.TasksSubPath, kt.taskID)},
 			map[string]any{"name": "tmp", "mountPath": "/tmp"},
 			map[string]any{"name": "home", "mountPath": "/home/exec"},
+			map[string]any{"name": "pycache-workspace", "mountPath": WorkerPycachePrefix + "/workspace"},
+			map[string]any{"name": "pycache-tmp", "mountPath": WorkerPycachePrefix + "/tmp"},
+			map[string]any{"name": "pycache-home", "mountPath": WorkerPycachePrefix + "/home/exec"},
 		},
 	}}
 	spec["volumes"] = []any{
 		map[string]any{"name": "data", "persistentVolumeClaim": map[string]any{"claimName": b.cfg.DataClaim}},
 		map[string]any{"name": "tmp", "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": "512Mi"}},
 		map[string]any{"name": "home", "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": "128Mi"}},
+		map[string]any{"name": "pycache-workspace", "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": "64Mi"}},
+		map[string]any{"name": "pycache-tmp", "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": "64Mi"}},
+		map[string]any{"name": "pycache-home", "emptyDir": map[string]any{"medium": "Memory", "sizeLimit": "64Mi"}},
 	}
 	return map[string]any{
 		"apiVersion": "v1",

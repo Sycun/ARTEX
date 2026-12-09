@@ -21,6 +21,7 @@ import { Progress } from "@/components/ui/progress";
 import { localizedError } from "@/i18n/errors";
 import { useLiveTranslation } from "@/i18n/use-live-translation";
 import { api, openSSE } from "@/lib/api";
+import { buildEnterpriseHostUpgradeCommand } from "@/lib/host-upgrade-command";
 import type { UpdateCheck, UpdateProgress, UpdateSettings } from "@/lib/types";
 
 /** 等待新版本上线的最长时间。一次升级要经过三次进程启动（暂存 → 换装 → 新版），
@@ -56,6 +57,15 @@ export function UpdateCard() {
   const [networkError, setNetworkError] = React.useState<{ key: string; cause: unknown } | null>(null);
   const streamRef = React.useRef<ReturnType<typeof openSSE> | null>(null);
   const networkDirty = network?.proxy !== savedNetwork?.proxy;
+  const [copiedHostCmd, setCopiedHostCmd] = React.useState(false);
+  const hostUpgrade = React.useMemo(
+    () =>
+      buildEnterpriseHostUpgradeCommand({
+        deployDir: info?.deploy_dir,
+        proxy: network?.proxy,
+      }),
+    [info?.deploy_dir, network?.proxy],
+  );
 
   React.useEffect(() => {
     let active = true;
@@ -365,13 +375,29 @@ export function UpdateCard() {
           </p>
         )}
 
-        {info?.mode === "docker" && info.has_update && (
-          <p className="text-xs text-muted-foreground">
-            {t("settings.dockerUpdateHelpStart")}
-            <span className="font-mono"> docker compose up -d </span>
-            {t("settings.dockerUpdateHelpMiddle")}
-            <span className="font-mono"> docker compose pull artex &amp;&amp; docker compose up -d artex</span>。
-          </p>
+        {info?.mode === "docker" && hostUpgrade.command && (
+          <div className="space-y-2 rounded-md border bg-muted/40 p-3">
+            <p className="text-xs text-muted-foreground">{t("settings.enterpriseDigestUpgradeHelp")}</p>
+            <code className="block overflow-x-auto rounded bg-background px-2 py-1.5 font-mono text-xs">{hostUpgrade.command}</code>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!!hostUpgrade.proxyError}
+              onClick={() => {
+                if (!hostUpgrade.command) return;
+                void navigator.clipboard.writeText(hostUpgrade.command).then(() => {
+                  setCopiedHostCmd(true);
+                  window.setTimeout(() => setCopiedHostCmd(false), 2000);
+                });
+              }}
+            >
+              {copiedHostCmd ? t("settings.hostUpgradeCommandCopied") : t("settings.copyHostUpgradeCommand")}
+            </Button>
+            {hostUpgrade.proxyError && (
+              <p className="text-xs text-destructive">{t("settings.hostUpgradeProxyInvalid")}</p>
+            )}
+          </div>
         )}
 
         {progress?.phase === "failed" && (

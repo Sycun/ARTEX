@@ -38,6 +38,11 @@ const (
 	DefaultProxyPort = 3128
 	DefaultSocksPort = 1080
 
+	// WorkerPycachePrefix is where the worker writes and reads Python bytecode,
+	// so a __pycache__ shipped inside the writable workspace is never loaded.
+	// Dockerfile.worker prebuilds the stdlib there.
+	WorkerPycachePrefix = "/usr/local/lib/artex-pycache"
+
 	DefaultTimeoutMS = 600000
 	MaxTimeoutMS     = 3600000
 	MaxOutputBytes   = 1 << 20 // 1 MiB per stream

@@ -5,6 +5,36 @@ import (
 	"testing"
 )
 
+func TestWidenedBuiltinDenySpellings(t *testing.T) {
+	hit := []struct{ name, pattern, text string }{
+		{"kill", killAllProcessesPattern, "kill -KILL -1"},
+		{"kill signal", killAllProcessesPattern, "kill --signal=SIGKILL -- -1"},
+		{"iptables", flushFirewallPattern, "iptables -t nat -F"},
+		{"curl request", curlDeletePattern, "curl --request=DELETE https://app.example/x"},
+		{"curl cluster", curlDeletePattern, "curl -sX DELETE https://app.example/x"},
+		{"python request", pythonHTTPDeletePattern, `requests.request("DELETE", url)`},
+		{"js method", jsDeleteMethodPattern, `method="DELETE"`},
+		{"disk", destructiveSystemCommandsPattern, "cat /dev/zero > /dev/nvme0n1"},
+	}
+	for _, tc := range hit {
+		re := regexp.MustCompile(tc.pattern)
+		if !re.MatchString(tc.text) {
+			t.Errorf("%s pattern missed %q", tc.name, tc.text)
+		}
+	}
+	miss := []struct{ name, pattern, text string }{
+		{"curl proxy", curlDeletePattern, "curl -x delete-proxy:8080 https://app.example/"},
+		{"kill group", killAllProcessesPattern, "kill -9 -10"},
+		{"iptables list", flushFirewallPattern, "iptables -L | grep -F x"},
+	}
+	for _, tc := range miss {
+		re := regexp.MustCompile(tc.pattern)
+		if re.MatchString(tc.text) {
+			t.Errorf("%s pattern matched %q", tc.name, tc.text)
+		}
+	}
+}
+
 // 内置「删除类接口路径」规则匹配的是整个 tool_input JSON 串，因此用例直接以
 // JSON 形态给出，与 Interceptor 实际拿到的 subject 一致。
 func TestDeleteEndpointPathPattern(t *testing.T) {

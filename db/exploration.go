@@ -1514,6 +1514,28 @@ func (d *DB) TaskListMetricsAll() (map[int64]TaskListMetrics, error) {
 	return out, rows.Err()
 }
 
+// TaskListMetricsFor returns list aggregates only for the requested exploration IDs.
+// Used by paginated GET /api/tasks so a single page never scans metrics for every task.
+func (d *DB) TaskListMetricsFor(expIDs []int64) (map[int64]TaskListMetrics, error) {
+	out := map[int64]TaskListMetrics{}
+	if len(expIDs) == 0 {
+		return out, nil
+	}
+	rows, err := d.Query(taskListMetricsQuery+` AND task.exploration_id = ANY($1::bigint[])`, expIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		explorationID, metrics, err := scanTaskListMetrics(rows)
+		if err != nil {
+			return nil, err
+		}
+		out[explorationID] = metrics
+	}
+	return out, rows.Err()
+}
+
 func (d *DB) TaskListMetrics(expID int64) (TaskListMetrics, error) {
 	_, metrics, err := scanTaskListMetrics(d.QueryRow(taskListMetricsQuery+` AND task.exploration_id=$1`, expID))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -2183,6 +2205,222 @@ ORDER BY id DESC LIMIT 1`, s.expID, nodeID, lines).Scan(&id, &createdAt)
 		return 0, time.Time{}, false, err
 	}
 	return id, createdAt, true, nil
+}
+
+const (
+	evidenceMaxToolResults = 20
+	evidenceMaxToolInputs  = 500
+	evidenceWholeLineRunes = 12
+)
+
+// ToolResultActivityContainingEvidence returns the newest tool_result of this
+// intent whose summary or detail contains one of lines, when none of those
+// matched lines also appears in a tool_use recorded before that result. Text
+// the agent wrote into a tool input is not an observation. echoed is true when
+// every result that contained a line was refused that way. incomplete is true
+// when a result was not an echo but did not hold every quoted line.
+func (s *ExplorationStore) ToolResultActivityContainingEvidence(nodeID int64, lines, quoted []string) (id int64, createdAt time.Time, ok, echoed, incomplete bool, err error) {
+	if nodeID <= 0 || len(lines) == 0 {
+		return 0, time.Time{}, false, false, false, nil
+	}
+	type result struct {
+		id        int64
+		createdAt time.Time
+		matched   []string
+	}
+	rows, err := s.db.Query(`SELECT id, created_at,
+       array_to_string(ARRAY(SELECT line FROM unnest($3::text[]) AS line
+                             WHERE strpos(COALESCE(a.detail,''), line) > 0
+                                OR strpos(COALESCE(a.summary,''), line) > 0), E'\n')
+FROM activity a
+WHERE exploration_id=$1 AND node_id=$2 AND kind='tool_result'
+  AND EXISTS (SELECT 1 FROM unnest($3::text[]) AS line
+              WHERE strpos(COALESCE(a.detail,''), line) > 0
+                 OR strpos(COALESCE(a.summary,''), line) > 0)
+ORDER BY id DESC LIMIT $4`, s.expID, nodeID, lines, evidenceMaxToolResults)
+	if err != nil {
+		return 0, time.Time{}, false, false, false, err
+	}
+	var results []result
+	for rows.Next() {
+		var r result
+		var matched string
+		if err := rows.Scan(&r.id, &r.createdAt, &matched); err != nil {
+			rows.Close()
+			return 0, time.Time{}, false, false, false, err
+		}
+		if matched != "" {
+			r.matched = strings.Split(matched, "\n")
+		}
+		results = append(results, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, time.Time{}, false, false, false, err
+	}
+	rows.Close()
+	if len(results) == 0 {
+		return 0, time.Time{}, false, false, false, nil
+	}
+	inputs, complete, err := s.toolInputsQuoting(results[0].id, lines)
+	if err != nil {
+		return 0, time.Time{}, false, false, false, err
+	}
+	if !complete {
+		return 0, time.Time{}, false, true, false, nil
+	}
+	for _, r := range results {
+		if linesInToolInputs(r.matched, inputs, r.id) {
+			echoed = true
+			continue
+		}
+		holds, err := s.ToolResultContainsQuotedLines(r.id, quoted)
+		if err != nil {
+			return 0, time.Time{}, false, false, false, err
+		}
+		if holds {
+			return r.id, r.createdAt, true, false, false, nil
+		}
+		incomplete = true
+	}
+	return 0, time.Time{}, false, echoed && !incomplete, incomplete, nil
+}
+
+// EvidenceLinesIn reports whether output holds every quoted line. A line of
+// evidenceWholeLineRunes runes or more may be any part of the output; a shorter
+// line must equal a whole trimmed output line.
+func EvidenceLinesIn(output string, quoted []string) bool {
+	var whole map[string]bool
+	for _, q := range quoted {
+		q = strings.TrimSpace(q)
+		if q == "" {
+			continue
+		}
+		if len([]rune(q)) >= evidenceWholeLineRunes {
+			if !strings.Contains(output, q) {
+				return false
+			}
+			continue
+		}
+		if whole == nil {
+			whole = map[string]bool{}
+			for _, line := range strings.Split(output, "\n") {
+				whole[strings.TrimSpace(line)] = true
+			}
+		}
+		if !whole[q] {
+			return false
+		}
+	}
+	return true
+}
+
+// ToolResultContainsQuotedLines reports whether activityID is a tool_result of
+// this exploration whose detail or summary holds every quoted line.
+func (s *ExplorationStore) ToolResultContainsQuotedLines(activityID int64, quoted []string) (bool, error) {
+	var summary, detail string
+	err := s.db.QueryRow(`SELECT COALESCE(summary,''), COALESCE(detail,'') FROM activity
+WHERE exploration_id=$1 AND id=$2 AND kind='tool_result'`, s.expID, activityID).Scan(&summary, &detail)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return EvidenceLinesIn(detail, quoted) || EvidenceLinesIn(summary, quoted), nil
+}
+
+type toolInputQuote struct {
+	id   int64
+	text string
+}
+
+func (s *ExplorationStore) toolInputsQuoting(beforeID int64, lines []string) (inputs []toolInputQuote, complete bool, err error) {
+	anchors := make([]string, len(lines))
+	for i, line := range lines {
+		anchors[i] = jsonSafeRun(line)
+	}
+	rows, err := s.db.Query(`SELECT id, COALESCE(detail,'') FROM activity a
+WHERE exploration_id=$1 AND kind='tool_use' AND id < $2
+  AND EXISTS (SELECT 1 FROM unnest($3::text[]) AS anchor WHERE anchor <> '' AND strpos(COALESCE(a.detail,''), anchor) > 0)
+ORDER BY id DESC LIMIT $4`, s.expID, beforeID, anchors, evidenceMaxToolInputs+1)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var in toolInputQuote
+		var detail string
+		if err := rows.Scan(&in.id, &detail); err != nil {
+			return nil, false, err
+		}
+		in.text = detail + "\n" + jsonStrings(detail)
+		inputs = append(inputs, in)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	if len(inputs) > evidenceMaxToolInputs {
+		return nil, false, nil
+	}
+	return inputs, true, nil
+}
+
+func linesInToolInputs(lines []string, inputs []toolInputQuote, beforeID int64) bool {
+	for _, in := range inputs {
+		if in.id >= beforeID {
+			continue
+		}
+		for _, line := range lines {
+			if line != "" && strings.Contains(in.text, line) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func jsonSafeRun(s string) string {
+	best, start := "", -1
+	for i := 0; i <= len(s); i++ {
+		safe := i < len(s) && s[i] >= 0x20 && s[i] < 0x7f && !strings.ContainsRune(`"\/<>&`, rune(s[i]))
+		if safe && start < 0 {
+			start = i
+		}
+		if !safe && start >= 0 {
+			if i-start > len(best) {
+				best = s[start:i]
+			}
+			start = -1
+		}
+	}
+	return best
+}
+
+func jsonStrings(detail string) string {
+	var v any
+	if json.Unmarshal([]byte(detail), &v) != nil {
+		return ""
+	}
+	var sb strings.Builder
+	var walk func(any)
+	walk = func(x any) {
+		switch t := x.(type) {
+		case string:
+			sb.WriteString(t)
+			sb.WriteByte('\n')
+		case []any:
+			for _, e := range t {
+				walk(e)
+			}
+		case map[string]any:
+			for _, e := range t {
+				walk(e)
+			}
+		}
+	}
+	walk(v)
+	return sb.String()
 }
 
 func (s *ExplorationStore) AddStandaloneFinding(taskID, nodeID int64, vulnclass, name, severity, summary, evidence, worker string, assetIDs []int64) (int64, error) {

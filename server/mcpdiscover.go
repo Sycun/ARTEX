@@ -71,6 +71,9 @@ func resolveStdioMCPCommand(command string, args []string) (string, []string) {
 // connectMCP dials one MCP server per its transport. Callers must Close the client.
 // workDir sets the subprocess working directory for stdio MCP servers when non-empty.
 func connectMCP(ctx context.Context, m *db.MCPServer, workDir string, priv ...ExecPrivilege) (mcpClient, error) {
+	if sandboxBlocksStdioMCP(m) {
+		return connectTaskMCP(ctx, m)
+	}
 	ep := firstExecPriv(priv)
 	switch m.Transport {
 	case "stdio":
@@ -103,6 +106,9 @@ func connectMCP(ctx context.Context, m *db.MCPServer, workDir string, priv ...Ex
 // discoverAndCacheMCP connects to one MCP, lists its tools, and persists the tool
 // names to mcp_tools_cache so the UI shows them without a live connection.
 func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error {
+	if sandboxBlocksStdioMCP(m) {
+		return fmt.Errorf("ARTEX_SANDBOX=required 时面板不启动 stdio MCP；请在 runner 上配置管理员 MCP profile，工具发现发生在任务内")
+	}
 	cl, err := connectMCP(ctx, m, s.m.dir, s.execPriv)
 	if err != nil {
 		return err

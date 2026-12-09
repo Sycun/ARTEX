@@ -38,6 +38,21 @@ func (s *fakeStore) BlockRules(db.TargetScopeRef) ([]db.AssetInterceptRule, erro
 	return s.rules, s.read("BlockRules")
 }
 
+func (s *fakeStore) ActiveHostPins(_ db.TargetScopeRef, host string) ([]*db.TargetPin, error) {
+	if err := s.read("ActiveHostPins"); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []*db.TargetPin
+	for _, p := range s.pins {
+		if p.Status == db.TargetPinActive && p.Host == host {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
 func (s *fakeStore) ActivePins(_ db.TargetScopeRef, host string, port int) ([]*db.TargetPin, error) {
 	if err := s.read("ActivePins"); err != nil {
 		return nil, err

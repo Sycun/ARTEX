@@ -493,14 +493,17 @@ func execPython(ctx context.Context, interp, key, code string, params map[string
 
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	c := exec.Command(interp, tmp)
+	c := exec.Command(interp, "-P", tmp)
 	c.Dir = workDir
-	c.Env = append(agentProcessEnv(ep), sessionEnv...) // 会话代理 env
-	for k, v := range params {                         // 标量参数镜像成 TOOL_<NAME>
+	extraEnv := toolguard.EnsureTempEnv(workDir, sessionEnv)
+	for k, v := range params { // 标量参数镜像成 TOOL_<NAME>
 		if sv, ok := scalarStr(v); ok {
-			c.Env = append(c.Env, "TOOL_"+strings.ToUpper(k)+"="+sv)
+			extraEnv = append(extraEnv, "TOOL_"+strings.ToUpper(k)+"="+sv)
 		}
 	}
+	// Keep the executor allowlist as the base when privilege drop is on, then
+	// overlay the session proxy env and the per-task temp directory.
+	c.Env = toolguard.MergeEnv(agentProcessEnv(ep), extraEnv)
 	applyExecCredential(c, ep)
 	pj, _ := json.Marshal(params)
 	c.Stdin = bytes.NewReader(pj) // 参数 JSON 走 stdin
@@ -548,11 +551,19 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	if res := intercept.GateRenderedURL(ctx, key, rawURL); res.Code != "" {
 		return actool.Errorf(guard.TargetBlockMessage(res)), nil
 	}
-	if sbPolicy == nil {
-		if proxy := s.toolOwnProxy(spec); proxy != "" {
-			if res := intercept.GateRenderedURL(intercept.WithDirectHop(ctx), key, gateProxyURL(proxy)); res.Code != "" {
-				return actool.Errorf(guard.TargetBlockMessage(res)), nil
+	if proxy := s.toolOwnProxy(spec); proxy != "" {
+		// The proxy is a direct hop: ARTEX dials it itself, so its pin binds
+		// the addresses the approval resolved. In required mode it must also
+		// be inside the egress scope before any approval is opened.
+		if sbPolicy != nil {
+			if u, err := url.Parse(gateProxyURL(proxy)); err == nil && u.Host != "" {
+				if err := sbPolicy.CheckURL(ctx, "http://"+u.Host+"/"); err != nil {
+					return actool.Errorf("sandbox http tool blocked: tool proxy: " + err.Error()), nil
+				}
 			}
+		}
+		if res := intercept.GateRenderedURL(intercept.WithDirectHop(ctx), key, gateProxyURL(proxy)); res.Code != "" {
+			return actool.Errorf(guard.TargetBlockMessage(res)), nil
 		}
 	}
 	if err := intercept.CheckStatefulTool(ctx, key, nil, rawURL, method); err != nil {
@@ -583,7 +594,15 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 	var base http.RoundTripper = http.DefaultTransport
 	tr := s.httpToolTransport(ctx, key, spec)
 	if sbPolicy != nil {
-		tr = sandboxHTTPTransport(tr, sbPolicy)
+		// The gate is not read here. In a call with a target scope the tool's
+		// own proxy is always dialled through the pinned dialer, which reads
+		// the gate at the dial. A gate switched off now and back on before the
+		// connection cannot leave the proxy dialled without that check.
+		var proxyDial func(ctx context.Context, network, addr, at string) (net.Conn, error)
+		if _, scoped := intercept.TargetScopeFromContext(ctx); scoped && s.toolOwnProxy(spec) != "" {
+			proxyDial = intercept.PinnedDialerDirectAt(key)
+		}
+		tr = sandboxHTTPTransport(tr, sbPolicy, proxyDial)
 	}
 	if tr != nil {
 		base = tr
@@ -706,7 +725,12 @@ func sandboxHTTPRedirectCheck(policy *sandbox.EgressPolicy, check func(*http.Req
 	}
 }
 
-func sandboxHTTPTransport(tr *http.Transport, policy *sandbox.EgressPolicy) *http.Transport {
+// sandboxHTTPTransport makes every connection of an http tool call go through
+// the sandbox dialer, which checks the host against the policy and dials only
+// the IP it resolved and allowed. proxyDial, when set, opens the tool's own
+// proxy: the sandbox dialer passes it the original proxy name and the address
+// it allowed, and the gate reads its state at the dial.
+func sandboxHTTPTransport(tr *http.Transport, policy *sandbox.EgressPolicy, proxyDial func(ctx context.Context, network, addr, at string) (net.Conn, error)) *http.Transport {
 	if tr == nil {
 		base, ok := http.DefaultTransport.(*http.Transport)
 		if !ok {
@@ -716,7 +740,19 @@ func sandboxHTTPTransport(tr *http.Transport, policy *sandbox.EgressPolicy) *htt
 		tr.Proxy = nil
 	}
 	tr.DisableKeepAlives = true
-	tr.DialContext = agent.SandboxScopeDialContext("http tool", policy, tr.DialContext)
+	baseDial := tr.DialContext
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if policy == nil {
+			return nil, errors.New("sandbox http tool blocked: missing task egress policy")
+		}
+		dial := baseDial
+		if proxyDial != nil {
+			dial = func(ctx context.Context, network, at string) (net.Conn, error) {
+				return proxyDial(ctx, network, addr, at)
+			}
+		}
+		return agent.SandboxScopeDialContext("http tool", policy, dial)(ctx, network, addr)
+	}
 	return tr
 }
 
@@ -947,6 +983,6 @@ func execScriptInSandbox(ctx context.Context, key, code string, rawParams []byte
 	defer root.Remove(paramsName)
 
 	wrapper := "import sys; p, s = sys.argv[1], sys.argv[2]; sys.stdin = open(p, 'r', encoding='utf-8'); code = open(s, 'r', encoding='utf-8').read(); exec(compile(code, '<custom-tool>', 'exec'), {'__name__': '__main__'})"
-	argv := []string{"python3", "-c", wrapper, "/workspace/" + paramsName, "/workspace/" + scriptName}
+	argv := []string{"python3", "-P", "-c", wrapper, "/workspace/" + paramsName, "/workspace/" + scriptName}
 	return agent.ExecInSandbox(ctx, argv, workDir, timeoutMS, sessionEnv)
 }

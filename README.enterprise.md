@@ -284,6 +284,23 @@ export ARTEX_TRAFFIC_STORE=pg
 
 ---
 
+## R5 上游双源续融合（RuoJi6 v0.3.33–v0.3.39 + BaaRai 近两周）
+
+* **列表服务端分页（RuoJi #237）**：`GET /api/tasks` / `conversations` / `schedules` / `companies` 支持搜索、筛选、排序与分页；未传分页参数时保持兼容（任务等返回首页，公司列表仍可返回裸数组并带 `X-Total-Count`）。企业模式先按 `VisibleTaskIDs` 与项目过滤，再分页与按页聚合指标。
+* **任务级临时目录隔离（RuoJi #239）**：每个任务使用私有 `tasks/<id>/.tmp`，经 `TMPDIR` / `TEMP` / `TMP` / `ARTEX_TMPDIR` 下发给 Bash、后台命令、自定义工具与 stdio MCP；沙箱 Worker 显式使用容器内 `/tmp`。本地文件工具继续锁在各自 run 目录的 `os.Root` 内，不跨意图互读。
+* **失败循环守卫（BaaRai #1007）**：Worker 对同一工具、同一规范化输入、同一错误结果连续失败 3 次后以 `ErrFailLoopDetected` 取消运行，意图结算为暂停并发出 `OPERATOR INPUT REQUESTED`；预算收尾拒答不计入。与既有 poll-loop / constant-response 守卫并存。
+* **沙箱出网与目标门禁加固（BaaRai）**：拨号期保留 hostname pin（含自定义 HTTP 工具自带代理）、NAT64 / Docker bridge never-list、`insert_assets` DNS 仅在 scope 批准后解析；argv deny 对 trap/alias/xargs/rcfile 等不透明命令 fail-closed；内置破坏性规则扩展等价拼写；`config.Redact` 覆盖无密码 userinfo / fragment / 畸形 URL；Worker 启用 `PYTHONNOUSERSITE`、独立 pycache 前缀，自定义 Python 工具加 `-P`。
+* **2026 年度总结（RuoJi #229）**：`GET /api/reports/annual` / `POST /api/reports/annual/seen` 仅返回计数（无域名、IP、企业名、任务名、漏洞标题）。企业模式按当前用户 `VisibleTaskIDs`（及所选项目）聚合，已阅标记按用户隔离；控制台 8 屏翻页与本地分享卡。
+* **离线证据校验（BaaRai #1009）**：新增 `cmd/artex-evidence-verify` 与 `evidence/exportverify`，对导出 md-zip 做报文/manifest/SHA-256 核验，并对未受信 ZIP/JSON 施加深嵌套与体积上限。
+* **网络范围申报与 nmap 任务代理（BaaRai #815 / #1111 / #1067）**：`network_access` 可在不拨号的情况下申报主机；Worker 内 `cmd/artex-nmap` 经任务代理做 TCP connect，filtered-only 主机扫描按 inconclusive 入库。
+* **任务出网可见性与范围批准横幅（BaaRai #1036 / #1028）**：`GET /api/tasks/{id}/egress` 返回强制白名单与近期代理判定（企业按可见任务过滤）；未批准范围并入既有目标门禁态势条，总览增加只读出网卡片。
+* **任务容器内 stdio MCP（BaaRai #947）**：`ARTEX_SANDBOX=required` 时面板不再本地拉起 stdio MCP；Docker runner 可按 `ARTEX_MCP_PROFILES_FILE` 在任务网络启动 MCP 容器（流量走任务出口代理）。Kubernetes runner 暂不提供此路径。可选示例镜像见 `Dockerfile.mcp-rea`。
+* **技能与 Helm**：新增 `skills/nuclei-scan`、`skills/gsc-sast`（公开镜像 digest 钉死）；新增 `deploy/helm/artex`（面板 / PostgreSQL / runner / 准入与 NetworkPolicy），企业 OIDC/S3 仅作可选 `panel.env` / `existingSecret` 键。
+* **升级命令与登出**：设置页宿主机升级命令与企业 digest 钉死路径对齐（不引入 RuoJi `docker-socket-proxy` / TUN 网关栈）。企业 OIDC 仍走 `/api/enterprise/logout`；社区补充 `POST /api/auth/logout` 清 cookie（无服务端会话行，复制出的 JWT 仍有效至过期）。
+* **明确未并入**：RuoJi 的 `docker-socket-proxy` + `artex-gateway` TUN/netstack 与现有 BaaRai runner 架构冲突；提供商 cache affinity（缺 `llmpolicy` 面）；上游设置页整页拆卡片（会盖掉企业专有项）；社区 IAM session 行整表替换（会冲 OIDC）。
+
+---
+
 ## 六、测试验证
 
 ```bash

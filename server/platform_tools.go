@@ -312,6 +312,9 @@ func (s *Server) toolCreateMCP() actool.CoreTool {
 			if strings.TrimSpace(a.Name) == "" || strings.TrimSpace(a.Transport) == "" {
 				return actool.Errorf("name / transport 必填"), nil
 			}
+			if sandboxBlocksStdioMCP(a.toDB()) {
+				return actool.Errorf("ARTEX_SANDBOX=required 时，stdio MCP 须由管理员在 runner 上配置运行时 profile，再于 MCP 管理页登记同名服务器"), nil
+			}
 			id, err := s.m.pg.SaveMCP(a.toDB())
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -328,6 +331,9 @@ func (s *Server) toolUpdateMCP() actool.CoreTool {
 			_ = json.Unmarshal(in, &a)
 			if a.ID == 0 {
 				return actool.Errorf("id 必填"), nil
+			}
+			if sandboxBlocksStdioMCP(a.toDB()) {
+				return actool.Errorf("ARTEX_SANDBOX=required 时，stdio MCP 须由管理员在 runner 上配置运行时 profile，再于 MCP 管理页登记同名服务器"), nil
 			}
 			if _, err := s.m.pg.SaveMCP(a.toDB()); err != nil {
 				return actool.Errorf(err.Error()), nil

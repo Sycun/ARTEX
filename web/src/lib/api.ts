@@ -15,6 +15,7 @@ import type {
   Agent,
   AgentDetail,
   AgentTrigger,
+  AnnualReport,
   ArchiveBatchItem,
   Asset,
   AssetInterceptRule,
@@ -490,6 +491,32 @@ function schedulePayload(input: ScheduleInput) {
   };
 }
 
+// Task egress view: the allowlist the per-task proxy enforces and recent decisions.
+// Degraded reads stay 200, so list fields may be empty.
+export type TaskEgressEntry = {
+  task_id: string;
+  ts: string;
+  host: string;
+  port: number;
+  resolved_ip: string;
+  protocol: string;
+  decision: string;
+  bytes: number;
+};
+
+export type TaskEgressView = {
+  sandbox_mode: string;
+  domains: string[] | null;
+  cidrs: string[] | null;
+  allow_rule_count: number;
+  scope_error: string;
+  audit_written: boolean;
+  audit_size: number;
+  audit_mtime: string;
+  entries: TaskEgressEntry[] | null;
+  entries_truncated: boolean;
+};
+
 export const api = {
   // 健康检查受可选 Basic Auth 保护且不返回应用名称或版本；版本号仅向已登录管理员提供。
   health: () => get<{ ok: boolean }>("/health"),
@@ -548,11 +575,71 @@ export const api = {
     post<{ ok: boolean }>("/auth/change-password", { old_password: oldPassword, new_password: newPassword }),
 
   // ---- tasks ----
-  tasks: (companyId: number | null = null) =>
-    get<{ tasks: Task[]; active: string }>(`/tasks${companyId ? `?company=${companyId}` : ""}`).then((r) => ({
+  tasks: (companyId: number | null = null) => {
+    const qs = companyId ? `?company=${companyId}` : "";
+    return get<{
+      tasks: Task[];
+      active: string;
+      total?: number;
+      all_total?: number;
+      page?: number;
+      page_size?: number;
+      has_more?: boolean;
+      status_counts?: Record<string, number>;
+    }>(`/tasks${qs}`).then((r) => ({
       tasks: arr(r.tasks),
       active: r.active ?? "",
-    })),
+      total: r.total ?? arr(r.tasks).length,
+      all_total: r.all_total ?? r.total ?? arr(r.tasks).length,
+      page: r.page ?? 1,
+      page_size: r.page_size ?? arr(r.tasks).length,
+      has_more: r.has_more ?? false,
+      status_counts: r.status_counts,
+    }));
+  },
+  tasksPage: (opts?: {
+    page?: number;
+    limit?: number;
+    q?: string;
+    status?: string;
+    category?: string;
+    sort?: string;
+    direction?: string;
+    company?: number | null;
+  }) => {
+    const p = new URLSearchParams();
+    if (opts?.page != null) p.set("page", String(opts.page));
+    if (opts?.limit != null) p.set("limit", String(opts.limit));
+    if (opts?.q?.trim()) p.set("q", opts.q.trim());
+    if (opts?.status && opts.status !== "all") p.set("status", opts.status);
+    if (opts?.category && opts.category !== "all") p.set("category", opts.category);
+    if (opts?.sort) p.set("sort", opts.sort);
+    if (opts?.direction) p.set("direction", opts.direction);
+    if (opts?.company) p.set("company", String(opts.company));
+    const qs = p.toString();
+    return get<{
+      tasks: Task[];
+      active: string;
+      total?: number;
+      all_total?: number;
+      page?: number;
+      page_size?: number;
+      has_more?: boolean;
+      status_counts?: Record<string, number>;
+    }>(`/tasks${qs ? `?${qs}` : ""}`).then((r) => {
+      const list = arr(r.tasks);
+      return {
+        tasks: list,
+        active: r.active ?? "",
+        total: r.total ?? list.length,
+        all_total: r.all_total ?? r.total ?? list.length,
+        page: r.page ?? opts?.page ?? 1,
+        page_size: r.page_size ?? opts?.limit ?? list.length,
+        has_more: r.has_more ?? false,
+        status_counts: r.status_counts,
+      };
+    });
+  },
   task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
   createTask: (input: {
     name?: string;
@@ -606,18 +693,35 @@ export const api = {
     post<TaskCredential>(`/tasks/${encodeURIComponent(taskId)}/credentials`, body),
   deleteTaskCredential: (taskId: string, cid: number) =>
     del<{ ok: boolean }>(`/tasks/${encodeURIComponent(taskId)}/credentials/${cid}`),
-  schedulesWithMeta: () =>
-    get<{
+  schedulesWithMeta: (opts?: { page?: number; limit?: number; q?: string }) => {
+    const p = new URLSearchParams();
+    if (opts?.page != null) p.set("page", String(opts.page));
+    if (opts?.limit != null) p.set("limit", String(opts.limit));
+    if (opts?.q?.trim()) p.set("q", opts.q.trim());
+    const qs = p.toString();
+    return get<{
       schedules: TaskSchedule[];
+      total?: number;
+      page?: number;
+      page_size?: number;
+      has_more?: boolean;
       server_time?: string;
       server_timezone?: string;
       server_utc_offset_minutes?: number;
-    }>("/schedules").then((r) => ({
-      schedules: arr(r.schedules),
-      server_time: r.server_time,
-      server_timezone: r.server_timezone,
-      server_utc_offset_minutes: r.server_utc_offset_minutes,
-    })),
+    }>(`/schedules${qs ? `?${qs}` : ""}`).then((r) => {
+      const list = arr(r.schedules);
+      return {
+        schedules: list,
+        total: r.total ?? list.length,
+        page: r.page ?? opts?.page ?? 1,
+        page_size: r.page_size ?? opts?.limit ?? list.length,
+        has_more: r.has_more ?? false,
+        server_time: r.server_time,
+        server_timezone: r.server_timezone,
+        server_utc_offset_minutes: r.server_utc_offset_minutes,
+      };
+    });
+  },
   schedules: () => get<{ schedules: TaskSchedule[] }>("/schedules").then((r) => arr(r.schedules)),
   renameSchedule: (id: number, name: string) => patch<TaskSchedule>(`/schedules/${id}/metadata`, { name }),
   updateScheduleRemark: (id: number, remark: string) => patch<TaskSchedule>(`/schedules/${id}/remark`, { remark }),
@@ -795,6 +899,8 @@ export const api = {
   toggleTaskInterceptRule: (id: string, ruleId: number, enabled: boolean) =>
     post<{ ok: boolean; enabled: boolean }>(`/tasks/${id}/intercept-rules/${ruleId}/toggle`, { enabled }),
 
+  // Enforced sandbox egress allowlist and recent proxy decisions. Degraded reads stay 200.
+  taskEgress: (id: string) => get<TaskEgressView>(`/tasks/${id}/egress`),
   // 本任务测试范围列表（含继承自来源任务的范围）。
   taskScope: (id: string) => get<{ scope: TaskScopeRow[] }>(`/tasks/${id}/scope`),
   // 手动新增一条测试范围（kind=company/root_domain/subdomain/ip/cidr）。
@@ -914,6 +1020,30 @@ export const api = {
 
   // ---- companies (企业 + 资产范围；归属唯一来源) ----
   companies: () => get<Company[]>("/companies").then(arr),
+  companiesPage: (opts?: { page?: number; limit?: number; q?: string }) => {
+    const p = new URLSearchParams();
+    p.set("page", String(opts?.page ?? 1));
+    p.set("limit", String(opts?.limit ?? 50));
+    if (opts?.q?.trim()) p.set("q", opts.q.trim());
+    return get<{
+      items?: Company[];
+      companies?: Company[];
+      total?: number;
+      page?: number;
+      page_size?: number;
+      has_more?: boolean;
+    }>(`/companies?${p.toString()}`).then((r) => {
+      const list = arr(r.items ?? r.companies);
+      return {
+        items: list,
+        companies: list,
+        total: r.total ?? list.length,
+        page: r.page ?? opts?.page ?? 1,
+        page_size: r.page_size ?? opts?.limit ?? list.length,
+        has_more: r.has_more ?? false,
+      };
+    });
+  },
   createCompany: (name: string, scope: CompanyScopeRule[]) =>
     post<{ id: number; created: boolean; scope_added?: number; scope_invalid?: number; scope_errors?: string[] }>(
       "/companies",
@@ -1732,6 +1862,30 @@ export const api = {
 
   // ---- conversations (chat page) ----
   conversations: () => get<{ conversations: Conversation[] }>("/conversations").then((r) => arr(r.conversations)),
+  conversationsPage: (opts?: { page?: number; limit?: number; q?: string; agent_key?: string }) => {
+    const p = new URLSearchParams();
+    if (opts?.page != null) p.set("page", String(opts.page));
+    if (opts?.limit != null) p.set("limit", String(opts.limit));
+    if (opts?.q?.trim()) p.set("q", opts.q.trim());
+    if (opts?.agent_key?.trim()) p.set("agent_key", opts.agent_key.trim());
+    const qs = p.toString();
+    return get<{
+      conversations: Conversation[];
+      total?: number;
+      page?: number;
+      page_size?: number;
+      has_more?: boolean;
+    }>(`/conversations${qs ? `?${qs}` : ""}`).then((r) => {
+      const list = arr(r.conversations);
+      return {
+        conversations: list,
+        total: r.total ?? list.length,
+        page: r.page ?? opts?.page ?? 1,
+        page_size: r.page_size ?? opts?.limit ?? list.length,
+        has_more: r.has_more ?? false,
+      };
+    });
+  },
   createConversation: (agent_key: string, title = "", llm_profile_id?: number | null) =>
     post<Conversation>("/conversations", { agent_key, title, llm_profile_id: llm_profile_id ?? null }),
   updateConversation: (id: number, input: { title?: string; pinned?: boolean }) =>
@@ -2119,4 +2273,9 @@ export const api = {
   ) => put<ContainerProxyRoute>(`/proxy/routes/${encodeURIComponent(scope)}/${encodeURIComponent(ownerId)}`, body),
   deleteProxyRoute: (scope: string, ownerId: string) =>
     del<{ deleted: string }>(`/proxy/routes/${encodeURIComponent(scope)}/${encodeURIComponent(ownerId)}`),
+
+  annualReport: (year = 2026, refresh = false) =>
+    get<AnnualReport>(`/reports/annual?year=${year}${refresh ? "&refresh=1" : ""}`),
+  markAnnualReportSeen: (year = 2026) =>
+    post<{ ok: boolean; year: number; seen: boolean }>("/reports/annual/seen", { year }),
 };

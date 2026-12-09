@@ -169,7 +169,7 @@ func (t *ToolSet) SetNotifyFinding(fn func(int64, string)) { t.notifyFinding = f
 // EnrichTrigger is the enrichment engine seen from the tool layer (see package
 // enrich). Kept as an interface here to avoid coupling agent → enrich.
 type EnrichTrigger interface {
-	ResolveDomain(id int64, host string)
+	ResolveDomain(ctx context.Context, id int64, host string)
 	ProbeSite(ctx context.Context, id int64, url string)
 }
 
@@ -1626,6 +1626,16 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	if prov == factProvenanceCaptured {
 		source = factSourceTargetResponse
 	}
+	// A tool_output fact the server tied to a recorded tool_result of this intent
+	// is an observation the server itself verified: factProvenance returns
+	// recorded_activity for source=tool_output only when every evidence line is
+	// in one tool_result and none was echoed from a tool input. When the caller
+	// left confidence empty, label it observed so the fact can prove a goal.
+	// A confidence the caller set stays as given, and inference, target_response,
+	// third_party intel, operator input and unverified ties are not labelled.
+	if confidence == "" && source == factSourceToolOutput && prov == factProvenanceRecorded {
+		confidence = "observed"
+	}
 	payload := map[string]any{"summary": it.Summary, "source": source, "provenance": prov}
 	if it.Outcome != "" && it.Outcome != "verified" && it.Outcome != "negative" && it.Outcome != "blocked" && it.Outcome != "incomplete" {
 		return 0, fmt.Errorf("invalid fact outcome")
@@ -2368,7 +2378,7 @@ func (t *ToolSet) listWorkerTraces() actool.CoreTool {
 // PlannerTools is the read + intent-generation + goal-judgement tool set.
 func (t *ToolSet) PlannerTools() []actool.CoreTool {
 	return []actool.CoreTool{
-		t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(),
+		t.networkAccess(), t.graphOverview(), t.listFindings(), t.listFacts(), t.nodeDetail(),
 		// cold-digest §6.1: restore folded cold nodes (digest body → members → detail).
 		t.expandDigest(),
 		t.getWorkerOutput(), t.getWorkerTrace(), t.searchAllWorkerTraces(), t.listGoals(), t.addIntent(),

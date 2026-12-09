@@ -30,6 +30,7 @@ func TestIsQuotaExhaustedMessage(t *testing.T) {
 		`monthly usage limit exceeded`,
 		`You have exceeded your usage limit`,
 		`You have reached your usage limit`,
+		`Your daily usage quota has been exhausted.`,
 	}
 	for _, message := range positive {
 		if !IsQuotaExhaustedMessage(message) {
@@ -55,6 +56,7 @@ func TestIsQuotaExhaustedMessage(t *testing.T) {
 		`status 500: internal server error`,
 		`status=503: insufficient_quota`,
 		`context length exceeded`,
+		`{"code":"model_cooldown","message":"rate limit, try again shortly"}`,
 	}
 	for _, message := range negative {
 		if IsQuotaExhaustedMessage(message) {

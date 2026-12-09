@@ -1556,6 +1556,24 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		e.touch(t.ID)
 		return true
 	}
+	if errors.Is(err, agent.ErrFailLoopDetected) || errors.Is(workCause, agent.ErrFailLoopDetected) {
+		workCancel(agent.AbortOperatorHandoff)
+		var ferr *agent.FailLoopError
+		if !errors.As(err, &ferr) {
+			errors.As(workCause, &ferr)
+		}
+		// Settle before emitting: a lost claim must not leave a phantom
+		// operator request. No planner notify: on a goalless task a notify can
+		// mark the task done while the operator request is still waiting.
+		if perr := e.settleIntent(ctx, t, intent, "paused", ""); perr != nil {
+			controlErr = perr
+			log.Printf("[worker %s] task %s intent #%d failed to pause after failure loop: %v", name, t.ID, intent.ID, perr)
+			return true
+		}
+		e.emitFailLoopOperatorHandoff(t, name, intent.ID, ferr)
+		e.touch(t.ID)
+		return true
+	}
 	// if a pause cancelled this run mid-flight, return the intent to the frontier
 	// so it is re-claimed on resume — the worker will resume the prior LLM
 	// conversation from its transcript instead of restarting from scratch.
@@ -1628,6 +1646,33 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	e.touch(t.ID)
 	t.NotifyDone(intent.ID) // results changed the graph -> wake the planner (with the just-finished intent id)
 	return true
+}
+
+// emitFailLoopOperatorHandoff posts the OPERATOR INPUT REQUESTED activity and
+// the non-error operator_handoff result after the worker kept repeating one
+// deterministically failing tool call. The caller invokes it only after the
+// fenced settle to paused succeeded. ferr may be nil when the failure detail
+// did not survive; the question then stays generic.
+func (e *Engine) emitFailLoopOperatorHandoff(t *Task, workerName string, intentID int64, ferr *agent.FailLoopError) {
+	subject := "a tool call"
+	if ferr != nil && ferr.Tool != "" {
+		subject = fmt.Sprintf("the %q tool call", ferr.Tool)
+	}
+	q := "Repeated identical failure detected: " + subject + " kept returning the same error for the same input, so retrying it again cannot change the outcome. Please reply with guidance to continue (skip that call, change approach, or confirm the intent is complete)."
+	text := "OPERATOR INPUT REQUESTED: " + q + " (this intent is pausing; reply here to resume it with your answer)"
+	act := askOperatorActivity(text, nil, targetDerivedHosts(q, goalTargets(t.Goal)))
+	act.NodeID = &intentID
+	act.Worker = workerName
+	act.IsError = false
+	e.emitActivity(t, act)
+	e.emitActivity(t, db.Activity{
+		NodeID:  &intentID,
+		Worker:  workerName,
+		Kind:    "result",
+		IsError: false,
+		Summary: "(paused for operator input: " + agent.AbortOperatorHandoff.Short + "; failure loop on " + subject + " — waiting for operator reply)",
+		Detail:  agent.AbortOperatorHandoff.Text,
+	})
 }
 
 // runDetachedIntent runs one paused intent OUTSIDE the worker pool in its own

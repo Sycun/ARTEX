@@ -19,6 +19,8 @@ func (s *Server) allowEnterpriseWorkbench(w http.ResponseWriter, r *http.Request
 		return false
 	}
 	switch kind {
+	case "annual":
+		return true
 	case "list", "meta":
 		if !s.memberOfAny(r.Context(), actor) {
 			writeProductError(w, http.StatusNotFound, "not_found", "找不到", nil)
@@ -96,6 +98,9 @@ func classifyWorkbench(method, path string, q url.Values) (kind, resource string
 		return "meta", "", false
 	case method == http.MethodGet && path == "/api/stats":
 		return "task-query", q.Get("task"), false
+	case (method == http.MethodGet && path == "/api/reports/annual") ||
+		(method == http.MethodPost && path == "/api/reports/annual/seen"):
+		return "annual", "", false
 	case method == http.MethodGet && path == "/api/report":
 		return "task-query", q.Get("task"), false
 	case method == http.MethodGet && (path == "/api/assets" || path == "/api/assets/counts"):

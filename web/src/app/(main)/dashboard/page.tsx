@@ -16,10 +16,12 @@ import {
   NetworkIcon,
   ShieldCheckIcon,
   TargetIcon,
+  SparklesIcon,
   ZapIcon,
 } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, Tooltip as RechartsTooltip, XAxis, YAxis } from "recharts";
 
+import { openAnnualReportDialog } from "@/app/(main)/_components/annual-report-dialog";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -182,6 +184,8 @@ export default function DashboardPage() {
   };
   // data state
   const [tasks, setTasks] = React.useState<Task[]>([]);
+  const [taskTotal, setTaskTotal] = React.useState(0);
+  const [taskStatusCounts, setTaskStatusCounts] = React.useState<Record<string, number> | null>(null);
   const [findings, setFindings] = React.useState<Finding[]>([]);
   const [findingStats, setFindingStats] = React.useState<FindingStats | null>(null);
   const [stats, setStats] = React.useState<Stats | null>(null);
@@ -229,12 +233,18 @@ export default function DashboardPage() {
       if (loading) return;
       loading = true;
       try {
-        const tr = await api.tasks();
+        const tr = await api.tasksPage({ page: 1, limit: 50, sort: "activity", direction: "desc" });
         if (!alive) return;
-        const nextSignature = JSON.stringify(tr.tasks);
+        const nextSignature = JSON.stringify({
+          tasks: tr.tasks,
+          all_total: tr.all_total,
+          status_counts: tr.status_counts ?? null,
+        });
         if (nextSignature !== signature) {
           signature = nextSignature;
           setTasks(tr.tasks);
+          setTaskTotal(tr.all_total);
+          setTaskStatusCounts(tr.status_counts ?? null);
         }
       } catch {
         /* transient errors — next poll retries */
@@ -355,10 +365,11 @@ export default function DashboardPage() {
   // ── derived ───────────────────────────────────────────────────────────────
 
   const tasksByStatus = React.useMemo(() => {
+    if (taskStatusCounts) return taskStatusCounts;
     const m: Record<string, number> = {};
     for (const t of tasks) m[t.status] = (m[t.status] ?? 0) + 1;
     return m;
-  }, [tasks]);
+  }, [tasks, taskStatusCounts]);
 
   const findingsBySev = React.useMemo(() => {
     const m = { critical: 0, high: 0, medium: 0, low: 0 };
@@ -595,7 +606,17 @@ export default function DashboardPage() {
       <div>
         <div className="flex items-center gap-6">
           <div>
-            <h1 className="text-lg font-semibold tracking-tight">{translate("overview.title")}</h1>
+            <div className="flex items-center gap-2">
+              <h1 className="text-lg font-semibold tracking-tight">{translate("overview.title")}</h1>
+              <button
+                type="button"
+                onClick={openAnnualReportDialog}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-secondary/70 px-2 py-0.5 font-medium text-foreground text-xs hover:bg-accent"
+              >
+                <SparklesIcon className="size-3 text-amber-500" />
+                {translate("annual.topbarButton")}
+              </button>
+            </div>
             <p className="text-xs text-muted-foreground">{translate("overview.subtitle")}</p>
           </div>
           <SystemResourceStatus metrics={systemMetrics} />
@@ -613,7 +634,7 @@ export default function DashboardPage() {
             </div>
             <div className="flex items-baseline gap-1.5">
               <span className="text-2xl font-semibold tabular-nums">{tasksByStatus.running ?? 0}</span>
-              <span className="text-xs text-muted-foreground">/ {tasks.length}</span>
+              <span className="text-xs text-muted-foreground">/ {taskTotal}</span>
             </div>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-x-2.5 gap-y-0.5 text-[10px]">
@@ -632,7 +653,7 @@ export default function DashboardPage() {
                 {translate("overview.done")} {tasksByStatus.done}
               </span>
             )}
-            {tasks.length === 0 && <span className="text-muted-foreground">{translate("overview.emptyTasks")}</span>}
+            {taskTotal === 0 && <span className="text-muted-foreground">{translate("overview.emptyTasks")}</span>}
           </CardContent>
         </Card>
 
@@ -1105,7 +1126,7 @@ export default function DashboardPage() {
           </div>
           <div className="flex items-center gap-2">
             <span className="text-[10px] text-muted-foreground">
-              {translate("overview.taskCount", { count: tasks.length })}
+              {translate("overview.taskCount", { count: taskTotal })}
             </span>
             <Link
               href="/function/tasks"

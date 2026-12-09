@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -54,6 +55,12 @@ type SandboxRunInfo struct {
 	TaskDir      string // panel host path for /app/data/tasks/<id>
 	ScopeDomains []string
 	ScopeCIDRs   []string
+	// RefreshScope, when set, re-reads scope and fails closed on error.
+	// ResolveScope is the unchecked upstream callback; a failing RefreshScope
+	// is not replaced by it.
+	RefreshScope       func(context.Context) (domains, cidrs []string, err error)
+	ResolveScope       func() (domains, cidrs []string)
+	NetworkAccessRules NetworkAccessRuleReader
 }
 
 type sandboxCtxKey struct{}
@@ -63,6 +70,24 @@ func WithSandboxRunInfo(ctx context.Context, info SandboxRunInfo) context.Contex
 	return context.WithValue(ctx, sandboxCtxKey{}, info)
 }
 
+// CurrentSandboxRunInfo never falls back to a stale grant after a refresh error.
+func CurrentSandboxRunInfo(ctx context.Context) (SandboxRunInfo, error) {
+	info, ok := SandboxRunInfoFromContext(ctx)
+	if !ok {
+		return info, errors.New("missing task sandbox context")
+	}
+	if info.RefreshScope != nil {
+		var err error
+		info.ScopeDomains, info.ScopeCIDRs, err = info.RefreshScope(ctx)
+		if err != nil {
+			return SandboxRunInfo{}, fmt.Errorf("NETWORK_POLICY_UNAVAILABLE: cannot read task scope: %w", err)
+		}
+	} else if info.ResolveScope != nil {
+		info.ScopeDomains, info.ScopeCIDRs = info.ResolveScope()
+	}
+	return info, nil
+}
+
 // SandboxRunInfoFromContext retrieves per-task sandbox metadata from ctx.
 func SandboxRunInfoFromContext(ctx context.Context) (SandboxRunInfo, bool) {
 	if ctx == nil {
@@ -70,6 +95,13 @@ func SandboxRunInfoFromContext(ctx context.Context) (SandboxRunInfo, bool) {
 	}
 	v, ok := ctx.Value(sandboxCtxKey{}).(SandboxRunInfo)
 	return v, ok && v.TaskID != ""
+}
+
+// ResolveSandboxRunInfo refreshes scope when a callback is set.
+// RefreshScope takes precedence and a read error returns false.
+func ResolveSandboxRunInfo(ctx context.Context) (SandboxRunInfo, bool) {
+	info, err := CurrentSandboxRunInfo(ctx)
+	return info, err == nil
 }
 
 // containerWorkdir maps a panel WorkingDir under TaskDir onto /workspace inside the worker.
@@ -98,6 +130,11 @@ func ExecInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 	info, ok := SandboxRunInfoFromContext(ctx)
 	if !ok || info.TaskID == "" {
 		return sandbox.ExecResponse{}, fmt.Errorf("%w: no task sandbox run info in context (no local fallback)", sandbox.ErrMissingSandboxContext)
+	}
+	var scopeErr error
+	info, scopeErr = CurrentSandboxRunInfo(ctx)
+	if scopeErr != nil {
+		return sandbox.ExecResponse{}, scopeErr
 	}
 	if ex.Runner == nil {
 		err := fmt.Errorf("%w: runner client is not configured", sandbox.ErrRunnerUnavailable)
@@ -201,9 +238,23 @@ func formatSandboxExecResult(resp sandbox.ExecResponse, tc *actool.ToolContext) 
 // allows nothing.
 func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 	info, _ := SandboxRunInfoFromContext(ctx)
+	if fresh, err := CurrentSandboxRunInfo(ctx); err == nil {
+		info.ScopeDomains, info.ScopeCIDRs = fresh.ScopeDomains, fresh.ScopeCIDRs
+	} else {
+		info.ScopeDomains, info.ScopeCIDRs = nil, nil
+	}
 	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
 	if err != nil {
 		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
+	}
+	if info.RefreshScope != nil || info.ResolveScope != nil {
+		pol.SetScopeRefresh(func(context.Context) ([]string, []string, error) {
+			next, err := CurrentSandboxRunInfo(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			return next.ScopeDomains, next.ScopeCIDRs, nil
+		})
 	}
 	return pol
 }
@@ -234,6 +285,11 @@ func SandboxScopeDialContext(label string, policy *sandbox.EgressPolicy, baseDia
 			return nil, fmt.Errorf("sandbox %s blocked: %w", label, err)
 		}
 		pinnedAddr := net.JoinHostPort(pinnedIP.String(), strconv.Itoa(port))
+		// Record the hostname this already-validated address stands for, so a
+		// target gate further down the dial checks the name an operator
+		// approves instead of only the resolved address. The address dialed
+		// below is unchanged.
+		ctx = intercept.WithSandboxIdentity(ctx, host, pinnedIP)
 		if baseDial != nil {
 			return baseDial(ctx, network, pinnedAddr)
 		}

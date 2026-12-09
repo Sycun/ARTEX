@@ -28,6 +28,7 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Progress } from "@/components/ui/progress";
 import { Switch } from "@/components/ui/switch";
 import { type UITranslate, useUITranslation } from "@/i18n/use-ui-translation";
+import { TaskEgressCard } from "../_components/task-egress-card";
 import { api } from "@/lib/api";
 import type {
   AssetInterceptKind,
@@ -1108,6 +1109,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           sub={ui("screen.9751ecad2cdb7d")}
         />
       </div>
+
+      <TaskEgressCard taskId={taskId} />
     </div>
   );
 }

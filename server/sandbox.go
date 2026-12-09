@@ -83,6 +83,26 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 	// A read error leaves the scope narrower, which the deny-by-default proxy
 	// turns into a denial, so the error is not needed here.
 	info, _ := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+	if pg == nil {
+		return info
+	}
+	// Later approvals and revocations apply to this same context. A failed
+	// re-read fails closed instead of keeping the snapshot.
+	info.RefreshScope = func(context.Context) ([]string, []string, error) {
+		fresh, err := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+		if err != nil {
+			return nil, nil, err
+		}
+		return fresh.ScopeDomains, fresh.ScopeCIDRs, nil
+	}
+	info.NetworkAccessRules = func(context.Context) ([]db.AssetInterceptRule, error) {
+		tid, err := strconv.ParseInt(taskID, 10, 64)
+		if err != nil || tid <= 0 {
+			return nil, fmt.Errorf("invalid task id %q", taskID)
+		}
+		block, _, err := pg.Assets().TaskInterceptRulesSplit(tid)
+		return block, err
+	}
 	return info
 }
 

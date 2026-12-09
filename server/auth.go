@@ -554,6 +554,30 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"token": tok})
 }
 
+// POST /api/auth/logout clears the browser session cookie. Enterprise OIDC
+// sessions are revoked through the existing enterprise session row. Community
+// single-user tokens are stateless JWTs: this endpoint does not add a session
+// table, so a copied token stays valid until it expires. The console drops its
+// copy before navigating away.
+func (s *Server) authLogout(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if s.entMode && s.ent != nil {
+		if sid, ok := s.enterpriseSessionID(s.extractToken(r)); ok {
+			if writeEnt(w, s.ent.Logout(r.Context(), sid)) {
+				return
+			}
+			s.setEnterpriseCookies(w, r, "", -1)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: "artex_token", Value: "", Path: "/", MaxAge: -1,
+		SameSite: http.SameSiteLaxMode, Secure: s.secureEnterpriseCookie(r),
+	})
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func passwordValidationCode(password string) (string, map[string]any) {
 	if utf8.RuneCountInString(password) < minPasswordRunes {
 		return "password_too_short", map[string]any{"min": minPasswordRunes}

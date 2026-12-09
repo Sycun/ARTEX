@@ -690,8 +690,18 @@ export const settingsMessages = {
     "\nNote: Updating inside a container replaces only ARTEX, not tools such as playwright / nmap in the image. ",
   ],
   "settings.dockerUpdateWarningEnd": [
-    "若新版本依赖新工具，请改用 docker compose pull。",
-    "Use docker compose pull if the new version requires new tools.",
+    "若新版本依赖新工具，请在宿主机把 ARTEX_ENTERPRISE_DIGEST 换成已发布摘要后再运行 ./update.sh。不要改成浮动标签。",
+    "If the new version needs new tools, set ARTEX_ENTERPRISE_DIGEST to the published digest on the host and run ./update.sh. Do not switch the image to a floating tag.",
+  ],
+  "settings.enterpriseDigestUpgradeHelp": [
+    "企业镜像按 SHA-256 摘要固定。在宿主机部署目录更新 .env 里的 ARTEX_ENTERPRISE_DIGEST 后运行下面的命令。容器内一键更新不会更换摘要固定的镜像。",
+    "Enterprise images stay pinned by SHA-256 digest. On the host, set ARTEX_ENTERPRISE_DIGEST in .env to the published digest, then run this command. An in-container update does not replace a digest-pinned image.",
+  ],
+  "settings.copyHostUpgradeCommand": ["复制宿主机更新命令", "Copy host upgrade command"],
+  "settings.hostUpgradeCommandCopied": ["已复制", "Copied"],
+  "settings.hostUpgradeProxyInvalid": [
+    "更新代理地址无效，复制前请先改成空值或合法的 HTTP / HTTPS / SOCKS5 地址。",
+    "The update proxy URL is invalid. Clear it or use a valid HTTP, HTTPS, or SOCKS5 URL before copying.",
   ],
   "settings.preparing": ["准备中…", "Preparing…"],
   "settings.updateStartFailedPrefix": ["启动更新失败：", "Could not start update: "],

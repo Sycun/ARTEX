@@ -23,6 +23,8 @@ import (
 
 // DockerConfig configures the DockerBackend for artex-runner.
 type DockerConfig struct {
+	// MCPProfiles is administrator-owned and never populated from exec requests.
+	MCPProfiles       map[string]MCPProfile
 	SocketPath        string // default /var/run/docker.sock
 	WorkerImage       string // default artex-worker:local
 	ProxyImage        string // default artex-egress-proxy:local
@@ -42,6 +44,8 @@ type DockerConfig struct {
 }
 
 type taskContainers struct {
+	mcps      map[string]*mcpContainer // protected by cleanupMu
+	mcpEpoch  uint64                   // protected by mu; invalidates calls arriving before pause/delete
 	taskID    string
 	workerID  string
 	proxyID   string
@@ -204,6 +208,14 @@ func (b *DockerBackend) Recover(ctx context.Context) (int, error) {
 			tc.workerID = c.ID
 		case ComponentProxy:
 			tc.proxyID = c.ID
+		case componentMCP:
+			name := c.Labels[labelMCPName]
+			if mcpNameRE.MatchString(name) {
+				if tc.mcps == nil {
+					tc.mcps = make(map[string]*mcpContainer)
+				}
+				tc.mcps[name] = &mcpContainer{id: c.ID, fingerprint: c.Labels[labelMCPConfig]}
+			}
 		}
 	}
 	return len(b.tasks), nil
@@ -453,16 +465,23 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 		b.tasks[taskID] = tc
 	}
 	b.mu.Unlock()
+	return b.ensureTaskState(ctx, tc, scopeDomains, scopeCIDRs, nil)
+}
+
+// ensureTaskState brings the task network, proxy and worker up. MCP callers pin
+// a lifecycle epoch so a pause or delete cannot revive task resources.
+func (b *DockerBackend) ensureTaskState(ctx context.Context, tc *taskContainers, scopeDomains, scopeCIDRs []string, epoch *uint64) (*taskContainers, error) {
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
 	// Delete may have completed while this request waited for the lifecycle lock.
 	b.mu.Lock()
-	current := b.tasks[taskID] == tc
+	current := b.tasks[tc.taskID] == tc && (epoch == nil || tc.mcpEpoch == *epoch)
 	b.mu.Unlock()
 	if !current {
-		return nil, fmt.Errorf("%w: task %s was deleted", ErrNotFound, taskID)
+		return nil, fmt.Errorf("%w: task %s was stopped or deleted", ErrNotFound, tc.taskID)
 	}
 
+	taskID := tc.taskID
 	netName := b.cfg.TaskNetPrefix + taskID
 	tc.netName = netName
 	proxyName := "artex-egress-" + taskID
@@ -579,6 +598,9 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 			"Env": []string{
 				"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 				"HOME=/home/exec",
+				"TMPDIR=/tmp",
+				"TEMP=/tmp",
+				"TMP=/tmp",
 				"LANG=C.UTF-8",
 				"TERM=xterm",
 				"HTTP_PROXY=" + proxyURL,
@@ -589,6 +611,9 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				"https_proxy=" + proxyURL,
 				"all_proxy=" + socksURL,
 				"no_proxy=localhost,127.0.0.1",
+				"PYTHONPYCACHEPREFIX=" + WorkerPycachePrefix,
+				"PYTHONDONTWRITEBYTECODE=1",
+				"PYTHONNOUSERSITE=1",
 			},
 			"Labels": map[string]string{
 				LabelTask:      taskID,
@@ -605,6 +630,13 @@ func (b *DockerBackend) ensureTask(ctx context.Context, taskID string, scopeDoma
 				"Tmpfs": map[string]string{
 					"/tmp":       "rw,noexec,nosuid,size=512m",
 					"/home/exec": fmt.Sprintf("rw,nosuid,size=128m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					// Writable bytecode trees for the directories a command can
+					// compile from. noexec: a planted .pyc cannot be executed
+					// as a binary, and the prefix keeps workspace __pycache__
+					// from being loaded.
+					WorkerPycachePrefix + "/workspace": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					WorkerPycachePrefix + "/tmp":       fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
+					WorkerPycachePrefix + "/home/exec": fmt.Sprintf("rw,noexec,nosuid,size=64m,uid=%d,gid=%d,mode=0700", WorkerUID, WorkerGID),
 				},
 				"Binds":       []string{b.hostTaskDir(ctx, taskID) + ":/workspace:rw"},
 				"NetworkMode": netName,
@@ -642,7 +674,6 @@ func (b *DockerBackend) ensureWorkerStarted(ctx context.Context, tc *taskContain
 // Exec runs req.Argv directly inside the task's worker container via /usr/local/bin/artex-exec-wrap
 // (zero shell interpolation, isolated process group, SIGTERM -> 5s -> SIGKILL on timeout).
 func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest) (ExecResponse, error) {
-	start := time.Now()
 	tc, err := b.ensureTask(ctx, taskID, req.ScopeDomains, req.ScopeCIDRs)
 	if err != nil {
 		return ExecResponse{}, err
@@ -653,7 +684,13 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	if workerID == "" {
 		return ExecResponse{}, fmt.Errorf("%w: task %s worker was removed", ErrNotFound, taskID)
 	}
+	return b.execContainer(ctx, workerID, req, func(ctx context.Context) error {
+		return b.removeExecWorker(ctx, tc, workerID)
+	})
+}
 
+func (b *DockerBackend) execContainer(ctx context.Context, workerID string, req ExecRequest, cleanup func(context.Context) error) (ExecResponse, error) {
+	start := time.Now()
 	// Wrap argv with artex-exec-wrap so every exec gets its own process group,
 	// enforces timeout_ms (SIGTERM group -> 5s -> SIGKILL -> exit 124) without
 	// relying on any agent-writable state.
@@ -705,23 +742,23 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 		"Tty":    false,
 	})
 	if err != nil {
-		return ExecResponse{}, errors.Join(err, b.removeExecWorker(ctx, tc, workerID))
+		return ExecResponse{}, errors.Join(err, cleanup(ctx))
 	}
 	defer startResp.Body.Close()
 	if startResp.StatusCode >= 300 {
-		return ExecResponse{}, errors.Join(fmt.Errorf("start exec: HTTP %d", startResp.StatusCode), b.removeExecWorker(ctx, tc, workerID))
+		return ExecResponse{}, errors.Join(fmt.Errorf("start exec: HTTP %d", startResp.StatusCode), cleanup(ctx))
 	}
 
 	stdout, stderr, truncated, streamErr := demuxDockerStream(startResp.Body, MaxOutputBytes)
 	if err := errors.Join(streamErr, execCtx.Err()); err != nil {
-		return ExecResponse{}, errors.Join(err, b.removeExecWorker(ctx, tc, workerID))
+		return ExecResponse{}, errors.Join(err, cleanup(ctx))
 	}
 
 	ic, cancelInspect := cleanupContext(ctx)
 	defer cancelInspect()
 	inspectResp, err := b.dockerDo(ic, http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil)
 	if err != nil {
-		return ExecResponse{}, errors.Join(err, b.removeExecWorker(ctx, tc, workerID))
+		return ExecResponse{}, errors.Join(err, cleanup(ctx))
 	}
 	defer inspectResp.Body.Close()
 	var ins struct {
@@ -731,7 +768,7 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	decodeErr := json.NewDecoder(inspectResp.Body).Decode(&ins)
 	completed := ins.ExitCode != nil && ins.Running != nil && !*ins.Running
 	if decodeErr != nil || inspectResp.StatusCode != http.StatusOK || !completed {
-		return ExecResponse{}, errors.Join(fmt.Errorf("cannot prove exec completed (HTTP %d): %v", inspectResp.StatusCode, decodeErr), b.removeExecWorker(ctx, tc, workerID))
+		return ExecResponse{}, errors.Join(fmt.Errorf("cannot prove exec completed (HTTP %d): %v", inspectResp.StatusCode, decodeErr), cleanup(ctx))
 	}
 
 	exitCode := *ins.ExitCode
@@ -743,7 +780,7 @@ func (b *DockerBackend) Exec(ctx context.Context, taskID string, req ExecRequest
 	if timedOut || ctx.Err() != nil {
 		// Process-group timeout cannot kill setsid/double-fork descendants.
 		// Destroy the captured container, including its PID namespace and cgroup.
-		if err := b.removeExecWorker(ctx, tc, workerID); err != nil {
+		if err := cleanup(ctx); err != nil {
 			return ExecResponse{}, err
 		}
 	}
@@ -789,10 +826,17 @@ func (b *DockerBackend) Kill(ctx context.Context, taskID string) error {
 
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
+	b.mu.Lock()
+	tc.mcpEpoch++
+	b.mu.Unlock()
+	mcpErr := b.removeMCPs(ctx, tc)
 	if tc.workerID == "" {
+		if mcpErr != nil {
+			return mcpErr
+		}
 		return fmt.Errorf("%w: task %s", ErrNotFound, taskID)
 	}
-	return b.killCaptured(ctx, tc)
+	return errors.Join(mcpErr, b.killCaptured(ctx, tc))
 }
 
 // killCaptured runs the kill sequence for the worker recorded in tc. It must be
@@ -906,9 +950,16 @@ func (b *DockerBackend) Delete(ctx context.Context, taskID string) error {
 
 	tc.cleanupMu.Lock()
 	defer tc.cleanupMu.Unlock()
+	b.mu.Lock()
+	tc.mcpEpoch++
+	b.mu.Unlock()
 
 	cctx, cancel := cleanupContext(ctx)
 	defer cancel()
+
+	if err := b.removeMCPs(cctx, tc); err != nil {
+		return err
+	}
 
 	// Removing the worker also stops its processes and detaches the network
 	// endpoint. A process scan alone leaves PID 1 and the endpoint alive.

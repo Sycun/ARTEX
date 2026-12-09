@@ -27,7 +27,7 @@ import (
 // variables. HOME and XDG_CACHE_HOME are replaced by the executor's home.
 var executorEnvNames = nameSet(
 	"PATH", "HOME", "XDG_CACHE_HOME",
-	"LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR",
+	"LANG", "LANGUAGE", "TERM", "TZ", "TMPDIR", "TEMP", "TMP", "GOTMPDIR",
 	"LC_ALL", "LC_CTYPE", "LC_NUMERIC", "LC_TIME", "LC_COLLATE", "LC_MONETARY",
 	"LC_MESSAGES", "LC_PAPER", "LC_NAME", "LC_ADDRESS", "LC_TELEPHONE",
 	"LC_MEASUREMENT", "LC_IDENTIFICATION",

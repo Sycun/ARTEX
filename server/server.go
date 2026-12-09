@@ -194,6 +194,9 @@ type Server struct {
 	// servers leave it nil and use probeEgress directly.
 	proxyProbe func(context.Context, string, string, []string, time.Duration) egressProbeResult
 	side       *sideQuestionState
+
+	annualMu    sync.Mutex
+	annualCache map[string]annualReportCacheEntry
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -1040,6 +1043,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/auth/status", s.authStatus)
 	mux.HandleFunc("POST /api/auth/init", s.authInit)
 	mux.HandleFunc("POST /api/auth/login", s.authLogin)
+	mux.HandleFunc("POST /api/auth/logout", s.authLogout)
 	mux.HandleFunc("POST /api/auth/change-password", s.authChangePassword)
 	mux.HandleFunc("GET /api/basic-auth/check", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -1148,6 +1152,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/workspace/download", s.wsDownload)
 	mux.HandleFunc("GET /api/workspace/preview", s.wsPreview)
 	mux.HandleFunc("POST /api/workspace/upload", s.wsUpload)
+	mux.HandleFunc("GET /api/tasks/{id}/egress", s.taskEgress)
 	mux.HandleFunc("GET /api/tasks/{id}/scope", s.taskScopeList)
 	mux.HandleFunc("POST /api/tasks/{id}/scope", s.taskScopeAdd)
 	mux.HandleFunc("DELETE /api/tasks/{id}/scope/{sid}", s.taskScopeDelete)
@@ -1465,6 +1470,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/intercept/judge", s.interceptSetJudgeConfig)
 	mux.HandleFunc("GET /api/intercept/judge/usage", s.interceptJudgeUsage) // 兜底审批累计 token 用量
 
+	// Annual Wrapped is count-only. Enterprise mode further limits those counts
+	// to the caller's visible tasks (see getAnnualReport).
+	mux.HandleFunc("GET /api/reports/annual", s.getAnnualReport)
+	mux.HandleFunc("POST /api/reports/annual/seen", s.markAnnualReportSeen)
+
 	s.registerEnterprise(mux)
 
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
@@ -1627,23 +1637,259 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 
+const (
+	defaultListPageSize = 50
+	maxListPageSize     = 200
+)
+
+func parseListPageParams(q url.Values, defaultLimit, maxLimit int) (page, limit, offset int) {
+	if defaultLimit <= 0 {
+		defaultLimit = defaultListPageSize
+	}
+	if maxLimit <= 0 {
+		maxLimit = maxListPageSize
+	}
+	rawLimit := strings.TrimSpace(q.Get("limit"))
+	if rawLimit == "" {
+		rawLimit = strings.TrimSpace(q.Get("size"))
+	}
+	limit = atoiDefault(rawLimit, defaultLimit)
+	if limit <= 0 {
+		limit = defaultLimit
+	} else if limit > maxLimit {
+		limit = maxLimit
+	}
+	if rawOff := strings.TrimSpace(q.Get("offset")); rawOff != "" && strings.TrimSpace(q.Get("page")) == "" {
+		offset = atoiDefault(rawOff, 0)
+		if offset < 0 {
+			offset = 0
+		}
+		page = (offset / limit) + 1
+		return page, limit, offset
+	}
+	page = atoiDefault(strings.TrimSpace(q.Get("page")), 1)
+	if page < 1 {
+		page = 1
+	}
+	offset = (page - 1) * limit
+	return page, limit, offset
+}
+
+var taskStatusSortRank = map[string]int{
+	"created": 0,
+	"queued":  1,
+	"running": 2,
+	"paused":  3,
+	"done":    4,
+	"failed":  5,
+	"timeout": 6,
+}
+
+func compareTaskIDStrings(a, b string) int {
+	ai, aErr := strconv.ParseInt(a, 10, 64)
+	bi, bErr := strconv.ParseInt(b, 10, 64)
+	if aErr == nil && bErr == nil {
+		if ai < bi {
+			return -1
+		}
+		if ai > bi {
+			return 1
+		}
+		return 0
+	}
+	return strings.Compare(a, b)
+}
+
 func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	page, limit, offset := parseListPageParams(q, defaultListPageSize, maxListPageSize)
+	query := strings.ToLower(strings.TrimSpace(q.Get("q")))
+	statusFilter := strings.TrimSpace(q.Get("status"))
+	if statusFilter == "all" {
+		statusFilter = ""
+	}
+	categoryFilter := strings.TrimSpace(q.Get("category"))
+	if categoryFilter == "all" {
+		categoryFilter = ""
+	}
+	sortField := strings.TrimSpace(q.Get("sort"))
+	if sortField == "" {
+		sortField = "id"
+	}
+	sortDir := strings.ToLower(strings.TrimSpace(q.Get("direction")))
+	if sortDir == "" {
+		sortDir = strings.ToLower(strings.TrimSpace(q.Get("order")))
+	}
+	if sortDir != "asc" {
+		sortDir = "desc"
+	}
+
 	active := ""
 	if t := s.m.ActiveTask(); t != nil {
 		active = t.ID
 	}
 	list := s.m.List()
-	metrics, _ := s.m.PG().TaskListMetricsAll()
-	distinct, _ := s.m.pg.DistinctFindingStatsByTask()
-	archiveBlockers, _ := s.m.PG().TaskArchiveBlockers()
-	companyParam := strings.TrimSpace(r.URL.Query().Get("company"))
+	// Scope to the actor's visible tasks before sort/page/metrics so totals,
+	// status counts, and page aggregates never include tasks they cannot see.
+	if actor, ok := currentActor(r); ok {
+		visible, err := s.ent.VisibleTaskIDs(r.Context(), actor)
+		if err != nil {
+			writeEnt(w, err)
+			return
+		}
+		allow := map[string]bool{}
+		for _, id := range visible {
+			allow[strconv.FormatInt(id, 10)] = true
+		}
+		scoped := make([]*Task, 0, len(list))
+		for _, t := range list {
+			if allow[t.ID] {
+				scoped = append(scoped, t)
+			}
+		}
+		list = scoped
+		if !allow[active] {
+			active = ""
+		}
+	}
+
+	companyParam := strings.TrimSpace(q.Get("company"))
 	companyID, companyErr := strconv.ParseInt(companyParam, 10, 64)
-	dtos := make([]TaskDTO, 0, len(list))
+	statusCounts := make(map[string]int, 7)
+	nowUnix := time.Now().Unix()
+
+	type taskEntry struct {
+		task      *Task
+		lifecycle taskLifecycleState
+		status    string
+		duration  int64
+		liveAct   int64
+	}
+	filtered := make([]taskEntry, 0, len(list))
+	allTotal := 0
 	for _, t := range list {
-		if companyParam != "" && (companyErr != nil || !slices.Contains(t.lifecycleSnapshot().CompanyIDs, companyID)) {
+		lc := t.lifecycleSnapshot()
+		if companyParam != "" && (companyErr != nil || !slices.Contains(lc.CompanyIDs, companyID)) {
 			continue
 		}
-		dto := taskDTO(t, s.resolvedTaskStatus(t))
+		st := s.resolvedTaskStatusFromSnapshot(t, lc)
+		allTotal++
+		statusCounts[st]++
+
+		if statusFilter != "" && st != statusFilter {
+			continue
+		}
+		if categoryFilter == "uncategorized" {
+			if lc.CategoryID != nil {
+				continue
+			}
+		} else if categoryFilter != "" {
+			if lc.CategoryID == nil || strconv.FormatInt(*lc.CategoryID, 10) != categoryFilter {
+				continue
+			}
+		}
+		if query != "" {
+			if !strings.Contains(strings.ToLower(lc.Name), query) &&
+				!strings.Contains(strings.ToLower(lc.CategoryName), query) &&
+				!strings.Contains(strings.ToLower(t.Description), query) &&
+				!strings.Contains(strings.ToLower(t.Goal), query) &&
+				!strings.Contains(strings.ToLower(t.ID), query) {
+				continue
+			}
+		}
+		dur := taskRunSeconds(lc.ActiveRunSeconds, lc.RunSegmentStartedAt, nowUnix, st, lc.Paused, lc.Queued)
+		liveAct := s.engine.LastActivity(t.ID)
+		filtered = append(filtered, taskEntry{
+			task:      t,
+			lifecycle: lc,
+			status:    st,
+			duration:  dur,
+			liveAct:   liveAct,
+		})
+	}
+
+	sort.Slice(filtered, func(i, j int) bool {
+		a, b := filtered[i], filtered[j]
+		if sortField != "activity" {
+			aPinned, bPinned := a.lifecycle.PinnedAt > 0, b.lifecycle.PinnedAt > 0
+			if aPinned != bPinned {
+				return aPinned
+			}
+			if aPinned && a.lifecycle.PinnedAt != b.lifecycle.PinnedAt {
+				return a.lifecycle.PinnedAt > b.lifecycle.PinnedAt
+			}
+		}
+		var cmp int
+		switch sortField {
+		case "created":
+			if a.task.CreatedAt < b.task.CreatedAt {
+				cmp = -1
+			} else if a.task.CreatedAt > b.task.CreatedAt {
+				cmp = 1
+			}
+		case "duration":
+			if a.duration < b.duration {
+				cmp = -1
+			} else if a.duration > b.duration {
+				cmp = 1
+			}
+		case "status":
+			cmp = taskStatusSortRank[a.status] - taskStatusSortRank[b.status]
+		case "activity":
+			aa := a.liveAct
+			if aa == 0 {
+				aa = a.task.CreatedAt
+			}
+			bb := b.liveAct
+			if bb == 0 {
+				bb = b.task.CreatedAt
+			}
+			if aa < bb {
+				cmp = -1
+			} else if aa > bb {
+				cmp = 1
+			}
+		default:
+			cmp = compareTaskIDStrings(a.task.ID, b.task.ID)
+		}
+		if cmp != 0 {
+			if sortDir == "asc" {
+				return cmp < 0
+			}
+			return cmp > 0
+		}
+		return compareTaskIDStrings(a.task.ID, b.task.ID) > 0
+	})
+
+	total := len(filtered)
+	start := offset
+	if start > total {
+		start = total
+	}
+	end := start + limit
+	if end > total {
+		end = total
+	}
+	pageItems := filtered[start:end]
+
+	expIDs := make([]int64, 0, len(pageItems))
+	taskIDs := make([]int64, 0, len(pageItems))
+	for _, item := range pageItems {
+		if item.task.ExpID > 0 {
+			expIDs = append(expIDs, item.task.ExpID)
+		}
+		if tid, err := strconv.ParseInt(item.task.ID, 10, 64); err == nil && tid > 0 {
+			taskIDs = append(taskIDs, tid)
+		}
+	}
+
+	metrics, _ := s.m.PG().TaskListMetricsFor(expIDs)
+	distinct, _ := s.m.pg.DistinctFindingStatsByTasks(taskIDs)
+	archiveBlockers, _ := s.m.PG().TaskArchiveBlockers()
+	dtos := make([]TaskDTO, 0, len(pageItems))
+	for _, item := range pageItems {
+		t := item.task
+		dto := taskDTO(t, item.status)
 		dto.WorkerActualCount, dto.WorkerTargetCount = s.engine.WorkerCounts(t)
 		applyTaskArchiveBlocker(&dto, archiveBlockers)
 		s.applyTaskProxyDTO(&dto)
@@ -1652,8 +1898,8 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		// prefer the live in-memory heartbeat (fresher) and fall back to the
 		// persisted max activity time (survives restarts) for activity display.
 		dto.LastActivity = metric.LastActivity
-		if live := s.engine.LastActivity(t.ID); live > dto.LastActivity {
-			dto.LastActivity = live
+		if item.liveAct > dto.LastActivity {
+			dto.LastActivity = item.liveAct
 		}
 		dto.GoalsTotal = metric.Goals.Total
 		dto.GoalsMet = metric.Goals.Met
@@ -1667,28 +1913,16 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		}
 		dtos = append(dtos, dto)
 	}
-	if actor, ok := currentActor(r); ok {
-		visible, err := s.ent.VisibleTaskIDs(r.Context(), actor)
-		if err != nil {
-			writeEnt(w, err)
-			return
-		}
-		allow := map[string]bool{}
-		for _, id := range visible {
-			allow[strconv.FormatInt(id, 10)] = true
-		}
-		scoped := make([]TaskDTO, 0, len(dtos))
-		for _, dto := range dtos {
-			if allow[dto.ID] {
-				scoped = append(scoped, dto)
-			}
-		}
-		dtos = scoped
-		if !allow[active] {
-			active = ""
-		}
-	}
-	writeJSON(w, 200, map[string]any{"tasks": dtos, "active": active})
+	writeJSON(w, 200, map[string]any{
+		"tasks":         dtos,
+		"active":        active,
+		"total":         total,
+		"all_total":     allTotal,
+		"page":          page,
+		"page_size":     limit,
+		"has_more":      end < total,
+		"status_counts": statusCounts,
+	})
 }
 
 func (s *Server) resolvedTaskStatus(t *Task) string {

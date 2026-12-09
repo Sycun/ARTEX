@@ -1,3 +1,4 @@
+import { annualReportMessages } from "./annual-report-messages";
 import { chatUIMessages } from "./chat-ui-messages";
 import { errorMessages } from "./error-messages";
 import { findingMessages } from "./finding-messages";
@@ -76,6 +77,7 @@ export const fofaMessages = {
 export const messages = {
   ...(screenCatalog as unknown as Record<string, readonly [string, string]>),
   ...termsMessages,
+  ...annualReportMessages,
   ...taskMessages,
   ...trafficMessages,
   ...notifyMessages,
@@ -108,6 +110,42 @@ export const messages = {
     "Target approvals are off for {{count}} unfinished tasks ({{optOut}} explicit opt-outs). Other network controls apply separately.",
   ],
   "posture.viewTasks": ["查看任务", "View tasks"],
+  "posture.scopeTitle": ["需要批准任务范围", "Scope approval needed"],
+  "posture.scopeBody": [
+    "有 {{count}} 条未批准范围。Worker 出网默认拒绝，未批准条目不会放行。",
+    "Unapproved scope entries: {{count}}. Worker egress stays deny-by-default until an operator approves them.",
+  ],
+  "posture.scopeApprove": ["批准", "Approve"],
+  "posture.scopeApproveAll": ["全部批准", "Approve all"],
+  "posture.scopeApproveOne": ["批准 {{value}}", "Approve {{value}}"],
+  "posture.scopeApproved": [
+    "范围已批准。下一次命令会按新的出网白名单执行。",
+    "Scope approved. Worker egress opens on the task's next command.",
+  ],
+  "posture.scopeApproveFailed": ["批准范围失败。", "Failed to approve scope."],
+  "egress.title": ["任务出网", "Task egress"],
+  "egress.refresh": ["刷新", "Refresh"],
+  "egress.allowlist": ["当前强制白名单", "Enforced allowlist"],
+  "egress.emptyRequired": [
+    "白名单为空：在操作员批准任务范围之前，代理会拒绝全部连接。",
+    "The allowlist is empty: the proxy denies every connection until an operator approves task scope.",
+  ],
+  "egress.notEnforced": [
+    "当前沙箱模式未强制出网白名单（{{mode}}）。",
+    "Sandbox egress is not enforcing an allowlist ({{mode}}).",
+  ],
+  "egress.allowRules": [
+    "另有 {{count}} 条任务允许规则参与出网。",
+    "Task allow rules also grant egress: {{count}}.",
+  ],
+  "egress.audit": ["来自 egress.jsonl 的判定", "decisions from egress.jsonl"],
+  "egress.auditMissing": ["还没有写出本任务的审计文件。", "The per-task audit file is not being written yet."],
+  "egress.none": ["还没有记录判定。", "No decisions recorded yet."],
+  "egress.older": ["更早的记录未显示。", "Older entries are not shown."],
+  "egress.scopeError": [
+    "无法读取任务范围，详见服务端日志。",
+    "The task scope could not be read; see the server log.",
+  ],
   "posture.isolationDegraded": [
     "Agent 隔离处于降级模式：工具与终端将以主服务进程身份运行，可能读取本地密钥、配置或数据库凭据。",
     "Agent isolation is degraded: agent shells, tools and file tools run with the server's identity and may read its keys, config and database credentials.",

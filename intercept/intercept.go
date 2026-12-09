@@ -786,6 +786,12 @@ func JudgeReason(action, message string) string {
 // Match evaluates the rule list (priority DESC) against a tool call.
 // Returns (Decision, true) for the first matching enabled rule, or
 // (Decision{}, false) if no rule matches.
+//
+// A deny or ask argv rule that may match (a program, a shell payload, or a
+// script feed known only when the command runs) asks instead of answering
+// "no match". A later rule that actually matches still decides when it denies,
+// because a deny is stricter than that ask. A deny rule's possible match times
+// out to deny.
 func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 	rules, err := i.rules()
 	if err != nil {
@@ -794,25 +800,47 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 	if len(rules) == 0 {
 		return Decision{}, false
 	}
+	var possible *Decision
+	var bash bashParseCache
 	for _, r := range rules {
-		if ruleMatches(r, toolName, input) {
-			msg := r.Message
-			if msg == "" {
-				msg = defaultMessage(r.Action, r.Name)
+		if !r.bad && r.MatchType == "argv" && (r.Action == "deny" || r.Action == "ask") {
+			m := argvNoMatch
+			if r.MatchTarget == "tool_input" {
+				if f, ok := bash.fileOf(toolName, input); ok {
+					m = argvCompoundMatchFile(r.argv, f)
+				}
 			}
-			configJSON, _ := json.Marshal(r.InterceptRule)
-			return Decision{
-				RuleName: r.Name, ConfigDigest: digestInput(configJSON),
-				Action:         r.Action,
-				Message:        msg,
-				RuleID:         r.ID,
-				TimeoutEnabled: r.TimeoutEnabled,
-				TimeoutSeconds: r.TimeoutSeconds,
-				TimeoutAction:  r.TimeoutAction,
-			}, true
+			if m == argvPossible && possible == nil {
+				d := possibleArgvDecision(r)
+				possible = &d
+			}
+			if m == argvMatched && (possible == nil || r.Action == "deny") {
+				return persistenceDecision(r), true
+			}
+			continue
+		}
+		if ruleMatches(r, toolName, input) && (possible == nil || r.Action == "deny") {
+			return persistenceDecision(r), true
 		}
 	}
+	if possible != nil {
+		return *possible, true
+	}
 	return Decision{}, false
+}
+
+// possibleArgvDecision answers a deny or ask argv rule that may match. An ask
+// rule asks as configured. A deny rule asks too, and its approval times out to
+// deny: denying outright would also refuse ordinary commands whose program is
+// a variable, with no way for an operator to let one through.
+func possibleArgvDecision(r compiledRule) Decision {
+	d := persistenceDecision(r)
+	if r.Action == "deny" {
+		d.Action = "ask"
+		d.TimeoutAction = "deny"
+	}
+	d.Message = "intercept rule [" + r.Name + "] may match this command: part of it is only known when it runs, manual approval required"
+	return d
 }
 
 const builtinRulePrefix = "[内置]"
@@ -887,7 +915,10 @@ func ruleMatches(r compiledRule, toolName string, input []byte) bool {
 			return r.MatchTarget == "tool_input" && argvRuleMatches(r.argv, toolName, input)
 		}
 		if r.Action == "deny" || r.Action == "ask" {
-			return r.MatchTarget == "tool_input" && argvCompoundMatches(r.argv, toolName, input)
+			// A possible match (a program or payload known only at run time)
+			// still counts: callers that only have a boolean, such as the
+			// built-in deny pass, fail closed.
+			return r.MatchTarget == "tool_input" && argvCompoundMatch(r.argv, toolName, input) != argvNoMatch
 		}
 		return false
 	}

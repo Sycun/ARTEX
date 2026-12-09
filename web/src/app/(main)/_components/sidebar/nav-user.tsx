@@ -43,8 +43,9 @@ export function NavUser({
       void leaveEnterprise("/login");
       return;
     }
-    auth.clearToken();
-    window.location.href = "/login";
+    void auth.logout().finally(() => {
+      window.location.href = "/login";
+    });
   }
 
   return (

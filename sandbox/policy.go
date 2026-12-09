@@ -135,7 +135,47 @@ type EgressPolicy struct {
 	Logger   *EgressLogger
 	// Never lists prefixes denied even when a scope CIDR covers them (the
 	// Kubernetes backend passes cluster and metadata ranges here).
-	Never []netip.Prefix
+	Never   []netip.Prefix
+	mu      sync.Mutex
+	refresh func(context.Context) (domains, cidrs []string, err error)
+}
+
+// SetScopeRefresh re-reads the allowlist before each check. A refresh error
+// clears the allowlist so a stale grant cannot be used.
+func (p *EgressPolicy) SetScopeRefresh(fn func(context.Context) (domains, cidrs []string, err error)) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	p.refresh = fn
+	p.mu.Unlock()
+}
+
+func (p *EgressPolicy) reload(ctx context.Context) error {
+	if p == nil {
+		return errors.New("egress denied: missing policy")
+	}
+	p.mu.Lock()
+	fn := p.refresh
+	p.mu.Unlock()
+	if fn == nil {
+		return nil
+	}
+	domains, cidrs, err := fn(ctx)
+	var nextDomains []string
+	var nextCIDRs []netip.Prefix
+	if err == nil {
+		next, nerr := NewEgressPolicy(p.TaskID, domains, cidrs, nil)
+		if nerr != nil {
+			err = nerr
+		} else {
+			nextDomains, nextCIDRs = next.Domains, next.CIDRs
+		}
+	}
+	p.mu.Lock()
+	p.Domains, p.CIDRs = nextDomains, nextCIDRs
+	p.mu.Unlock()
+	return err
 }
 
 // NewEgressPolicy parses comma-separated domain suffixes and IP/CIDR entries.
@@ -188,12 +228,37 @@ func ParseCSV(raw string) []string {
 	return out
 }
 
+// AllowsDomain reports whether host matches the scope domains, the check
+// ResolveAndCheck makes on a name before it resolves it. It resolves nothing.
+func (p *EgressPolicy) AllowsDomain(host string) bool {
+	if p.reload(context.Background()) != nil {
+		return false
+	}
+	return p.domainAllowed(host)
+}
+
+// HostInScope reports whether a declared hostname or literal IP is inside the
+// current allowlist. It does not resolve DNS. Never prefixes stay denied.
+func (p *EgressPolicy) HostInScope(host string) bool {
+	if p.reload(context.Background()) != nil {
+		return false
+	}
+	h := strings.TrimSpace(host)
+	if addr, err := netip.ParseAddr(h); err == nil {
+		return p.ipInScopeCIDR(addr.Unmap())
+	}
+	return p.domainAllowed(h)
+}
+
 func (p *EgressPolicy) domainAllowed(host string) bool {
 	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	if h == "" {
 		return false
 	}
-	for _, suffix := range p.Domains {
+	p.mu.Lock()
+	domains := p.Domains
+	p.mu.Unlock()
+	for _, suffix := range domains {
 		if h == suffix || strings.HasSuffix(h, "."+suffix) {
 			return true
 		}
@@ -211,12 +276,34 @@ func (p *EgressPolicy) inNever(addr netip.Addr) bool {
 	return false
 }
 
+// neverAllowedPrefixes are addresses no operator scope can open (metadata,
+// loopback, and the NAT64 form of link-local). Distinct from defaultDeniedPrefixes,
+// which a task may still list explicitly.
+var neverAllowedPrefixes = mustParsePrefixes(kubeNeverCIDRs)
+
+// IsNeverAllowedIP reports a runner hard deny. Operator scope approval does not override it.
+func IsNeverAllowedIP(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return true
+	}
+	addr = addr.Unmap()
+	for _, pfx := range neverAllowedPrefixes {
+		if pfx.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *EgressPolicy) ipInScopeCIDR(addr netip.Addr) bool {
 	addr = addr.Unmap()
 	if p.inNever(addr) {
 		return false
 	}
-	for _, pfx := range p.CIDRs {
+	p.mu.Lock()
+	cidrs := p.CIDRs
+	p.mu.Unlock()
+	for _, pfx := range cidrs {
 		if pfx.Contains(addr) {
 			return true
 		}
@@ -270,6 +357,9 @@ func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, 
 // a domain name, checks every resolved IP against default-deny/private/metadata/IPv6
 // rules, and returns the pinned IP address to dial directly (zero rebinding window).
 func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.Addr, error) {
+	if err := p.reload(ctx); err != nil {
+		return netip.Addr{}, err
+	}
 	h := strings.TrimSpace(host)
 	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
 	if h == "" {
@@ -359,6 +449,9 @@ func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision
 // pins nothing, and the connection may be made by someone else (a proxy, the
 // browser) that picks any of the answers.
 func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
+	if err := p.reload(ctx); err != nil {
+		return err
+	}
 	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
 		return errors.New("egress denied: empty URL")

@@ -92,7 +92,7 @@ func NormalizeTarget(raw string) (Target, bool) {
 // (2130706433, 0x7f000001, 0177.0.0.1, 127.1), which a URL host may use; in
 // free text they would turn every number into an address.
 func normalizeHost(raw string, numeric bool) (kind, host string, ok bool) {
-	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), ".")
+	h := strings.TrimRight(strings.ToLower(strings.TrimSpace(raw)), ".")
 	if h == "" {
 		return "", "", false
 	}
