@@ -2669,6 +2669,34 @@ func (m *Manager) List() []*Task {
 	for _, t := range m.tasks {
 		out = append(out, t)
 	}
+	sortTasksPinnedThenID(out)
+	return out
+}
+
+// ListByIDs returns only the requested tasks from the in-memory map. Unknown
+// ids are skipped. Unlike List, it never materializes the full task set.
+func (m *Manager) ListByIDs(ids []string) []*Task {
+	if len(ids) == 0 {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*Task, 0, len(ids))
+	seen := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		if t, ok := m.tasks[id]; ok {
+			out = append(out, t)
+		}
+	}
+	sortTasksPinnedThenID(out)
+	return out
+}
+
+func sortTasksPinnedThenID(out []*Task) {
 	// 置顶任务优先，组内按置顶时间倒序；普通任务按 id 倒序。m.tasks 是 map，
 	// 每次轮询都必须重排，id 则为同刻创建任务提供稳定且唯一的兜底顺序。
 	sort.Slice(out, func(i, j int) bool {
@@ -2684,7 +2712,6 @@ func (m *Manager) List() []*Task {
 		aj, _ := strconv.ParseInt(out[j].ID, 10, 64)
 		return ai > aj
 	})
-	return out
 }
 
 // Notify signals that the asset/exploration graph changed (debounced consumer

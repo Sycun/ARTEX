@@ -333,6 +333,19 @@ func (s *Server) getFindingTrafficBody(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Query().Get("download") == "1" {
+		if s.entMode && s.ent != nil {
+			actor, ok := currentActor(r)
+			if !ok {
+				writeProductError(w, 401, "unauthorized", "请先使用企业账号登录", nil)
+				return
+			}
+			if !actor.Platform() {
+				if err := s.ent.AuthorizeFindingTrafficExport(r.Context(), actor, id); err != nil {
+					writeEnt(w, err)
+					return
+				}
+			}
+		}
 		f, length, err := store.OpenBody(b.Snapshot, side)
 		if err != nil {
 			evidenceError(w, err)

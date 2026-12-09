@@ -2101,10 +2101,13 @@ CREATE TABLE IF NOT EXISTS ent_original_grants (
     request_id TEXT NOT NULL,
     original_id TEXT NOT NULL,
     user_id TEXT NOT NULL,
-    action TEXT NOT NULL CHECK (action IN ('view_original','view_credential')),
+    action TEXT NOT NULL CHECK (action IN ('view_original','view_credential','export_original')),
     expires_at TIMESTAMPTZ NOT NULL,
     revoked_at TIMESTAMPTZ
 );
+ALTER TABLE ent_original_grants DROP CONSTRAINT IF EXISTS ent_original_grants_action_check;
+ALTER TABLE ent_original_grants ADD CONSTRAINT ent_original_grants_action_check
+    CHECK (action IN ('view_original','view_credential','export_original'));
 CREATE INDEX IF NOT EXISTS idx_ent_original_grants_active
     ON ent_original_grants(original_id, user_id, expires_at) WHERE revoked_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_ent_original_grants_request

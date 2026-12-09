@@ -175,7 +175,13 @@ func (s *Server) scheduleDTO(item *db.TaskSchedule) map[string]any {
 func (s *Server) listSchedules(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	page, limit, offset := parseListPageParams(q, defaultListPageSize, maxListPageSize)
-	items, total, err := s.m.pg.ListTaskSchedulesPage(q.Get("q"), limit, offset)
+	actor, hasActor := currentActor(r)
+	visible, err := s.enterpriseVisibleScheduleTaskIDs(r.Context(), actor, hasActor)
+	if err != nil {
+		writeEnt(w, err)
+		return
+	}
+	items, total, err := s.m.pg.ListTaskSchedulesPageScoped(q.Get("q"), limit, offset, visible)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -208,6 +214,9 @@ func (s *Server) getSchedule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "计划不存在")
 		return
 	}
+	if !s.requireScheduleHTTPAccess(w, r, item, false) {
+		return
+	}
 	history, err := s.m.pg.ListScheduleHistory(id)
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -234,6 +243,9 @@ func (s *Server) createSchedule(w http.ResponseWriter, r *http.Request) {
 	req, err := decodeSchedule(r)
 	if err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if !s.requireScheduleTaskIDsHTTPAccess(w, r, req.TaskIDs, true) {
 		return
 	}
 	input := s.scheduleInput(req, nil)
@@ -264,9 +276,15 @@ func (s *Server) updateSchedule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "计划不存在")
 		return
 	}
+	if !s.requireScheduleHTTPAccess(w, r, old, true) {
+		return
+	}
 	req, err := decodeSchedule(r)
 	if err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if !s.requireScheduleTaskIDsHTTPAccess(w, r, req.TaskIDs, true) {
 		return
 	}
 	input := s.scheduleInput(req, old)
@@ -289,6 +307,14 @@ func (s *Server) deleteSchedule(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "计划编号无效")
 		return
 	}
+	item, err := s.m.pg.GetTaskSchedule(id)
+	if err != nil {
+		writeErr(w, 404, "计划不存在")
+		return
+	}
+	if !s.requireScheduleHTTPAccess(w, r, item, true) {
+		return
+	}
 	if err := s.m.pg.DeleteTaskSchedule(id); err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -302,15 +328,21 @@ func (s *Server) setScheduleEnabled(w http.ResponseWriter, r *http.Request, enab
 		writeErr(w, 400, "计划编号无效")
 		return
 	}
+	item, err := s.m.pg.GetTaskSchedule(id)
+	if err != nil {
+		writeErr(w, 404, "计划不存在")
+		return
+	}
+	if !s.requireScheduleHTTPAccess(w, r, item, true) {
+		return
+	}
 	if err := s.m.pg.SetTaskScheduleEnabled(id, enabled); err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
 	if enabled {
-		if item, err := s.m.pg.GetTaskSchedule(id); err == nil {
-			if item.StartImmediately {
-				s.runScheduleTasks(item)
-			}
+		if item.StartImmediately {
+			s.runScheduleTasks(item)
 		}
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "enabled": enabled})
@@ -332,6 +364,9 @@ func (s *Server) runScheduleNow(w http.ResponseWriter, r *http.Request) {
 	item, err := s.m.pg.GetTaskSchedule(id)
 	if err != nil {
 		writeErr(w, 404, "计划不存在")
+		return
+	}
+	if !s.requireScheduleHTTPAccess(w, r, item, true) {
 		return
 	}
 	if err := s.m.pg.MarkTaskScheduleManual(id); err != nil {

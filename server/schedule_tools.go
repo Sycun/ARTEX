@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/db"
 	actool "github.com/Autumn-27/norma/tool"
 )
 
@@ -55,11 +56,21 @@ func (s *Server) toolListTaskSchedules() actool.CoreTool {
 	return roTool("list_task_schedules",
 		"查看所有定时日历计划任务（包含当前服务器时间与时区、规则类型、起止时间、关联任务、代理配置、状态与下次触发时间）。",
 		objSchema(map[string]any{}),
-		func(context.Context, json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, _ json.RawMessage) (actool.Result, error) {
 			if s.m.pg == nil {
 				return actool.Errorf("数据库未初始化"), nil
 			}
-			items, err := s.m.pg.ListTaskSchedules()
+			actor, hasActor := scheduleActorFromToolContext(ctx)
+			visible, err := s.enterpriseVisibleScheduleTaskIDs(ctx, actor, hasActor)
+			if err != nil {
+				return actool.Errorf("找不到"), nil
+			}
+			var items []*db.TaskSchedule
+			if visible == nil {
+				items, err = s.m.pg.ListTaskSchedules()
+			} else {
+				items, _, err = s.m.pg.ListTaskSchedulesPageScoped("", 200, 0, visible)
+			}
 			if err != nil {
 				return actool.Errorf("查询计划任务失败: " + err.Error()), nil
 			}
@@ -99,7 +110,7 @@ func (s *Server) toolCreateTaskSchedule() actool.CoreTool {
 			"proxy_pool_id":     strParam("可选（proxy_mode=proxy 时）：代理池节点 ID 或名称"),
 			"proxy_url":         strParam("可选（proxy_mode=proxy 且未指定 proxy_pool_id 时）：自定义代理 URL"),
 		}, "name", "schedule_type", "start_time"),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			if s.m.pg == nil {
 				return actool.Errorf("数据库未初始化"), nil
 			}
@@ -125,6 +136,11 @@ func (s *Server) toolCreateTaskSchedule() actool.CoreTool {
 			taskIDs, err := parseInt64SliceFlexible(a.TaskIDs)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
+			}
+			if actor, ok := scheduleActorFromToolContext(ctx); ok {
+				if err := s.enterpriseScheduleAccess(ctx, actor, taskIDs, true); err != nil {
+					return actool.Errorf("找不到"), nil
+				}
 			}
 			enabled := true
 			if a.Enabled != nil {
@@ -182,7 +198,7 @@ func (s *Server) toolUpdateTaskSchedule() actool.CoreTool {
 			"proxy_pool_id":     strParam("可选：代理池节点 ID 或名称"),
 			"proxy_url":         strParam("可选：自定义代理 URL"),
 		}, "schedule_id"),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			if s.m.pg == nil {
 				return actool.Errorf("数据库未初始化"), nil
 			}
@@ -213,6 +229,11 @@ func (s *Server) toolUpdateTaskSchedule() actool.CoreTool {
 			old, err := s.m.pg.GetTaskSchedule(id)
 			if err != nil {
 				return actool.Errorf(fmt.Sprintf("计划任务 #%d 不存在", id)), nil
+			}
+			if actor, ok := scheduleActorFromToolContext(ctx); ok {
+				if err := s.enterpriseScheduleAccess(ctx, actor, old.TaskIDs, true); err != nil {
+					return actool.Errorf("找不到"), nil
+				}
 			}
 			trimClock := func(v string) string {
 				if len(v) >= 5 {
@@ -282,6 +303,11 @@ func (s *Server) toolUpdateTaskSchedule() actool.CoreTool {
 			if a.ProxyURL != nil {
 				req.ProxyURL = *a.ProxyURL
 			}
+			if actor, ok := scheduleActorFromToolContext(ctx); ok {
+				if err := s.enterpriseScheduleAccess(ctx, actor, req.TaskIDs, true); err != nil {
+					return actool.Errorf("找不到"), nil
+				}
+			}
 
 			input := s.scheduleInput(req, old)
 			if err := s.validateScheduleProxy(&input, old); err != nil {
@@ -302,7 +328,7 @@ func (s *Server) toolDeleteTaskSchedule() actool.CoreTool {
 		objSchema(map[string]any{
 			"schedule_id": strParam("要删除的计划任务 ID（必填）"),
 		}, "schedule_id"),
-		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
+		func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 			if s.m.pg == nil {
 				return actool.Errorf("数据库未初始化"), nil
 			}
@@ -316,8 +342,14 @@ func (s *Server) toolDeleteTaskSchedule() actool.CoreTool {
 			if !ok {
 				return actool.Errorf("schedule_id 无效"), nil
 			}
-			if _, err := s.m.pg.GetTaskSchedule(id); err != nil {
+			item, err := s.m.pg.GetTaskSchedule(id)
+			if err != nil {
 				return actool.Errorf(fmt.Sprintf("计划任务 #%d 不存在", id)), nil
+			}
+			if actor, ok := scheduleActorFromToolContext(ctx); ok {
+				if err := s.enterpriseScheduleAccess(ctx, actor, item.TaskIDs, true); err != nil {
+					return actool.Errorf("找不到"), nil
+				}
 			}
 			if err := s.m.pg.DeleteTaskSchedule(id); err != nil {
 				return actool.Errorf("删除计划任务失败: " + err.Error()), nil

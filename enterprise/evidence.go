@@ -12,6 +12,7 @@ import (
 const (
 	ViewOriginal     = "view_original"
 	ViewCredential   = "view_credential"
+	ExportOriginal   = "export_original"
 	originalGrantTTL = 8 * time.Hour
 )
 
@@ -136,10 +137,10 @@ func (s *Service) RequestOriginal(ctx context.Context, a Actor, reportID, purpos
 }
 
 func (s *Service) ApproveOriginal(ctx context.Context, a Actor, requestID string, in OriginalApproval) (EvidenceRequest, error) {
-	actions := make([]string, 0, 2)
+	actions := make([]string, 0, 3)
 	for _, action := range in.Actions {
-		if action != ViewOriginal && action != ViewCredential {
-			return EvidenceRequest{}, fail(400, "bad_action", "请选择查看原件或查看凭据", nil)
+		if action != ViewOriginal && action != ViewCredential && action != ExportOriginal {
+			return EvidenceRequest{}, fail(400, "bad_action", "请选择查看原件、查看凭据或导出原件", nil)
 		}
 		if !slices.Contains(actions, action) {
 			actions = append(actions, action)
@@ -427,6 +428,120 @@ func hasOriginalGrants(grants []OriginalGrant, requiresCredential bool, now time
 		}
 	}
 	return view && (!requiresCredential || credential)
+}
+
+// hasExportOriginalGrants is the R4 export intersection: export_original ∧ view_original
+// (∧ view_credential when the original contains credentials).
+func hasExportOriginalGrants(grants []OriginalGrant, requiresCredential bool, now time.Time) bool {
+	var view, credential, export bool
+	for _, grant := range grants {
+		if grant.active(now) {
+			view = view || grant.Action == ViewOriginal
+			credential = credential || grant.Action == ViewCredential
+			export = export || grant.Action == ExportOriginal
+		}
+	}
+	return export && view && (!requiresCredential || credential)
+}
+
+// FindingOriginal describes an ent_originals row linked to a finding.
+type FindingOriginal struct {
+	ID                 string
+	FindingID          int64
+	RequiresCredential bool
+}
+
+// ListOriginalsForFindings returns enterprise originals for the given findings.
+func (s *Service) ListOriginalsForFindings(ctx context.Context, findingIDs []int64) ([]FindingOriginal, error) {
+	if len(findingIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id, finding_id, COALESCE(contains_credentials, true)
+		FROM ent_originals WHERE finding_id = ANY($1::bigint[])`, findingIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []FindingOriginal{}
+	for rows.Next() {
+		var item FindingOriginal
+		if err := rows.Scan(&item.ID, &item.FindingID, &item.RequiresCredential); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// FilterFindingsAuthorizedForExport keeps only findings whose linked originals
+// are covered by the caller's export∩view(∩credential) grants. Findings with no
+// ent_originals row are kept (no original export surface). Findings with any
+// unauthorized original are dropped so the exported set ⊆ authorized intersection.
+func (s *Service) FilterFindingsAuthorizedForExport(ctx context.Context, a Actor, findingIDs []int64) ([]int64, error) {
+	originals, err := s.ListOriginalsForFindings(ctx, findingIDs)
+	if err != nil {
+		return nil, err
+	}
+	byFinding := map[int64][]FindingOriginal{}
+	for _, o := range originals {
+		byFinding[o.FindingID] = append(byFinding[o.FindingID], o)
+	}
+	now := s.now()
+	var allowed []int64
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		next := make([]int64, 0, len(findingIDs))
+		for _, id := range findingIDs {
+			linked := byFinding[id]
+			if len(linked) == 0 {
+				next = append(next, id)
+				continue
+			}
+			ok := true
+			for _, o := range linked {
+				grants, err := loadOriginalGrants(ctx, tx, o.ID, a.ID, "", now)
+				if err != nil {
+					return err
+				}
+				if !hasExportOriginalGrants(grants, o.RequiresCredential, now) {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				next = append(next, id)
+			}
+		}
+		allowed = next
+		return nil
+	})
+	return allowed, err
+}
+
+// AuthorizeFindingTrafficExport checks export grants when the finding has
+// enterprise originals. Findings without originals are allowed. Returns a Fail
+// when the export intersection is missing.
+func (s *Service) AuthorizeFindingTrafficExport(ctx context.Context, a Actor, findingID int64) error {
+	originals, err := s.ListOriginalsForFindings(ctx, []int64{findingID})
+	if err != nil {
+		return err
+	}
+	if len(originals) == 0 {
+		return nil
+	}
+	now := s.now()
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		for _, o := range originals {
+			grants, err := loadOriginalGrants(ctx, tx, o.ID, a.ID, "", now)
+			if err != nil {
+				return err
+			}
+			if !hasExportOriginalGrants(grants, o.RequiresCredential, now) {
+				return fail(404, "not_found", "找不到可导出的原件", nil)
+			}
+		}
+		return nil
+	})
 }
 
 func evidenceLabel(status string) string {

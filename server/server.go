@@ -1728,29 +1728,28 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	if t := s.m.ActiveTask(); t != nil {
 		active = t.ID
 	}
-	list := s.m.List()
-	// Scope to the actor's visible tasks before sort/page/metrics so totals,
-	// status counts, and page aggregates never include tasks they cannot see.
-	if actor, ok := currentActor(r); ok {
+	// Enterprise: load VisibleTaskIDs from PostgreSQL, then hydrate only those
+	// ids from the manager. Never List() the full in-memory set and filter later.
+	var list []*Task
+	if actor, ok := currentActor(r); ok && s.ent != nil {
 		visible, err := s.ent.VisibleTaskIDs(r.Context(), actor)
 		if err != nil {
 			writeEnt(w, err)
 			return
 		}
+		ids := make([]string, 0, len(visible))
 		allow := map[string]bool{}
 		for _, id := range visible {
-			allow[strconv.FormatInt(id, 10)] = true
+			sid := strconv.FormatInt(id, 10)
+			ids = append(ids, sid)
+			allow[sid] = true
 		}
-		scoped := make([]*Task, 0, len(list))
-		for _, t := range list {
-			if allow[t.ID] {
-				scoped = append(scoped, t)
-			}
-		}
-		list = scoped
+		list = s.m.ListByIDs(ids)
 		if !allow[active] {
 			active = ""
 		}
+	} else {
+		list = s.m.List()
 	}
 
 	companyParam := strings.TrimSpace(q.Get("company"))
@@ -3410,6 +3409,38 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Enterprise original export: md-zip (and consolidated include_originals) must
+	// keep only findings covered by export_original ∩ view_original (∩ view_credential).
+	includeOriginals := q.Get("include_originals") == "true"
+	if s.entMode && s.ent != nil && (format == "md-zip" || includeOriginals) {
+		actor, ok := currentActor(r)
+		if !ok {
+			writeProductError(w, 401, "unauthorized", "请先使用企业账号登录", nil)
+			return
+		}
+		if !actor.Platform() {
+			findingIDs := make([]int64, 0, len(fs))
+			for _, f := range fs {
+				findingIDs = append(findingIDs, f.ID)
+			}
+			allowedIDs, err := s.ent.FilterFindingsAuthorizedForExport(r.Context(), actor, findingIDs)
+			if err != nil {
+				writeEnt(w, err)
+				return
+			}
+			allow := map[int64]bool{}
+			for _, id := range allowedIDs {
+				allow[id] = true
+			}
+			filtered := make([]*db.DBFinding, 0, len(allowedIDs))
+			for _, f := range fs {
+				if allow[f.ID] {
+					filtered = append(filtered, f)
+				}
+			}
+			fs = filtered
+		}
+	}
 	stage, err := os.MkdirTemp("", "artex-finding-export-")
 	if err != nil {
 		writeErr(w, 500, err.Error())
@@ -3421,7 +3452,7 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if casePlan != nil {
-		fs, err = s.consolidateFindingCaseExport(fs, casePlan, q.Get("include_originals") == "true")
+		fs, err = s.consolidateFindingCaseExport(fs, casePlan, includeOriginals)
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return

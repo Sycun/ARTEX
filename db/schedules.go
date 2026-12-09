@@ -292,6 +292,15 @@ func (d *DB) ListTaskSchedules() ([]*TaskSchedule, error) {
 // ListTaskSchedulesPage returns a paginated slice of schedules and total matching
 // count, batch-loading schedule task IDs in a single query instead of N+1.
 func (d *DB) ListTaskSchedulesPage(query string, limit, offset int) ([]*TaskSchedule, int, error) {
+	return d.ListTaskSchedulesPageScoped(query, limit, offset, nil)
+}
+
+// ListTaskSchedulesPageScoped is ListTaskSchedulesPage with an optional enterprise
+// visibility filter. visibleTaskIDs == nil means no scoping (community / platform).
+// An empty non-nil slice means the caller can see no tasks, so the page is empty.
+// When scoped, a schedule is returned only when it has at least one linked task
+// and every linked task is inside visibleTaskIDs.
+func (d *DB) ListTaskSchedulesPageScoped(query string, limit, offset int, visibleTaskIDs []int64) ([]*TaskSchedule, int, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -301,36 +310,63 @@ func (d *DB) ListTaskSchedulesPage(query string, limit, offset int) ([]*TaskSche
 	if offset < 0 {
 		offset = 0
 	}
-	q := strings.TrimSpace(query)
-	var (
-		total int
-		err   error
-	)
-	if q == "" {
-		err = d.QueryRow(`SELECT COUNT(*) FROM task_schedules`).Scan(&total)
-	} else {
-		pat := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
-		err = d.QueryRow(`SELECT COUNT(*) FROM task_schedules s
-WHERE s.name ILIKE $1 ESCAPE '\' OR s.remark ILIKE $1 ESCAPE '\' OR s.id::text = $2
-   OR EXISTS (SELECT 1 FROM task_schedule_tasks tst WHERE tst.schedule_id = s.id AND tst.task_id::text = $2)`, pat, q).Scan(&total)
+	if visibleTaskIDs != nil && len(visibleTaskIDs) == 0 {
+		return []*TaskSchedule{}, 0, nil
 	}
-	if err != nil {
+	q := strings.TrimSpace(query)
+	scopeSQL := ""
+	if visibleTaskIDs != nil {
+		scopeSQL = `
+AND EXISTS (SELECT 1 FROM task_schedule_tasks tst0 WHERE tst0.schedule_id = s.id)
+AND NOT EXISTS (
+	SELECT 1 FROM task_schedule_tasks tst
+	WHERE tst.schedule_id = s.id AND NOT (tst.task_id = ANY($vis::bigint[]))
+)`
+	}
+	searchSQL := ""
+	if q != "" {
+		searchSQL = ` AND (s.name ILIKE $q ESCAPE '\' OR s.remark ILIKE $q ESCAPE '\' OR s.id::text = $exact
+   OR EXISTS (SELECT 1 FROM task_schedule_tasks tstq WHERE tstq.schedule_id = s.id AND tstq.task_id::text = $exact))`
+	}
+
+	build := func(baseArgs []any) (string, []any) {
+		sql := `FROM task_schedules s WHERE true`
+		args := append([]any{}, baseArgs...)
+		n := len(args)
+		if visibleTaskIDs != nil {
+			n++
+			sql += strings.ReplaceAll(scopeSQL, "$vis", fmt.Sprintf("$%d", n))
+			args = append(args, visibleTaskIDs)
+		}
+		if q != "" {
+			pat := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
+			n++
+			qPh := fmt.Sprintf("$%d", n)
+			args = append(args, pat)
+			n++
+			exactPh := fmt.Sprintf("$%d", n)
+			args = append(args, q)
+			clause := strings.ReplaceAll(searchSQL, "$q", qPh)
+			clause = strings.ReplaceAll(clause, "$exact", exactPh)
+			sql += clause
+		}
+		return sql, args
+	}
+
+	fromSQL, countArgs := build(nil)
+	var total int
+	if err := d.QueryRow(`SELECT COUNT(*) `+fromSQL, countArgs...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	out := []*TaskSchedule{}
 	if offset >= total {
 		return out, total, nil
 	}
-	var rows *sql.Rows
-	if q == "" {
-		rows, err = d.Query(`SELECT `+scheduleCols+` FROM task_schedules ORDER BY id DESC LIMIT $1 OFFSET $2`, limit, offset)
-	} else {
-		pat := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
-		rows, err = d.Query(`SELECT `+scheduleCols+` FROM task_schedules s
-WHERE s.name ILIKE $1 ESCAPE '\' OR s.remark ILIKE $1 ESCAPE '\' OR s.id::text = $2
-   OR EXISTS (SELECT 1 FROM task_schedule_tasks tst WHERE tst.schedule_id = s.id AND tst.task_id::text = $2)
-ORDER BY s.id DESC LIMIT $3 OFFSET $4`, pat, q, limit, offset)
-	}
+	fromSQL, listArgs := build(nil)
+	listArgs = append(listArgs, limit, offset)
+	limitPh := fmt.Sprintf("$%d", len(listArgs)-1)
+	offsetPh := fmt.Sprintf("$%d", len(listArgs))
+	rows, err := d.Query(`SELECT `+scheduleCols+` `+fromSQL+` ORDER BY s.id DESC LIMIT `+limitPh+` OFFSET `+offsetPh, listArgs...)
 	if err != nil {
 		return nil, 0, err
 	}

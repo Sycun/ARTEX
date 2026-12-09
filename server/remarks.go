@@ -44,6 +44,14 @@ func (s *Server) updateScheduleMetadata(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 400, "需要提供 name 或 remark")
 		return
 	}
+	existing, err := s.m.pg.GetTaskSchedule(id)
+	if err != nil || existing == nil {
+		writeErr(w, 404, "计划不存在")
+		return
+	}
+	if !s.requireScheduleHTTPAccess(w, r, existing, true) {
+		return
+	}
 	if request.Name != nil {
 		name := strings.TrimSpace(*request.Name)
 		if name == "" || utf8.RuneCountInString(name) > maxTaskNameRunes {
