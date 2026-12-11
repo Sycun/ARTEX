@@ -31,7 +31,7 @@ flowchart LR
 ### 1. 多用户身份、权限与合规闭环
 * **标准企业 SSO（OIDC）**：支持 OIDC Discovery、JWKS 公钥缓存与自动轮换、PKCE S256 与标准声明强校验；登录事务持久化在 `ent_login_states`，支持多副本 API 回调。保留 `ARTEX_DEMO_IDP=1` 仅用于本地演示。
 * **会话与传输加固**：`HttpOnly` + `SameSite=Lax` + HTTPS `Secure` Cookie；企业模式下禁用 `?token=` URL 传参；状态变更接口校验同源 `Origin/Referer`；`TouchSession` 采用 2 分钟写入节流，降低高频并发下的数据库写压力。
-* **项目级隔离与职责分离**：按项目维护基础角色（负责人 / 成员 / 只读）与独立职责（审批 / 复核签发 / 审计）；报告版本签发强制回避原作者与来源贡献人。
+* **项目级隔离与职责分离**：按项目维护基础角色（负责人 / 成员 / 只读）与独立职责（审批 / 复核签发 / 审计）；报告版本签发强制回避原作者与来源贡献人。只读、领导和复核岗位使用脱敏发现与企业报告投影；原始探索图、执行日志和工具输入输出须具备员工证据权限。
 * **脱敏与原件限时审批**：内置凭据脱敏规则（口令键值、PEM 私钥、JWT、云 AK/SK、Cookie/Authorization 头）；原始截图/流量默认受限，须经独立审批签发限时 `ent_original_grants`（含凭据原件须双授权），撤权、停用或归档时即时失效。
 * **脱敏出站通知**：企业审批、加入请求、报告送审/退回/签发等事件统一经 `notify/` 出站投递，正文严格脱敏，不泄露自由文本理由或凭据。
 
@@ -47,7 +47,7 @@ flowchart LR
 * **统一对象存储抽象（`storage.BlobStore` / `StreamBlobStore`）**：支持 `LocalFSStore`（单机默认，防路径穿越与符号链接逃逸）与 `S3Store`（兼容 MinIO / AWS S3 / OSS），解耦受限原件、签发报告、任务冷归档与流量正文。
 * **大表按月声明式分区与冷归档**：支持对 `activity`、`ent_audit`、`llm_records` 自动预建按月分区，并将超期历史分区流式导出为 gzipped JSONL 存入 `BlobStore` 后安全清理（同步维护仪表盘日用量索引 `idx_act_result_created`）。
 * **分布式流量索引**：`traffic/` 索引存储接口化，单机默认 SQLite（含后台异步 FTS 队列与 `(host, ts)` 复合索引），分布式模式自动切换为 PostgreSQL 元数据索引 + `BlobStore` 按 SHA-256 去重正文。
-* **轻量级 Fan-out / Fan-in 批处理**：基于 `batch_jobs` / `batch_shards` 将大批量目标（如资产测绘 `asset_recon`、批量复测 `finding_retest`）去重切片派发给多个 Worker 并行执行，收尾自动归并去重结果。
+* **轻量级 Fan-out / Fan-in 批处理**：基于 `batch_jobs` / `batch_shards` 将大批量目标（如资产测绘 `asset_recon`、批量复测 `finding_retest`）去重切片派发给多个 Worker 并行执行，收尾自动归并去重结果。企业模式下创建与执行均校验项目和目标归属，执行时重验创建者当前资格；`finding_retest` 仍按已存处置状态派生 `passed`/`open` 判定。
 * **项目级多租户配额**：支持为每个项目配置最大并发任务数（`max_concurrent_tasks`）及日/月 LLM Token 预算（`daily_token_limit` / `monthly_token_limit`），超限时拦截返回 `429` 并记录审计。
 
 ### 4. 安全加固、Agent 纵深防御与高级流量能力（BaaRai 融合特性）
@@ -215,7 +215,8 @@ export ARTEX_TRAFFIC_STORE=pg
 | `ARTEX_SOCKS5_UDP_ENABLED` | 关闭 | 设为 `1` 启用 SOCKS5 `UDP ASSOCIATE` 与原始 UDP 录制 |
 | `ARTEX_TRANSPARENT_TCP_ENABLED` / `ARTEX_TRANSPARENT_TCP_ADDR` | 关闭 / `127.0.0.1:1081` | Linux 专用，设为 `1` 启用透明 TCP 入站录制（需宿主机重定向规则） |
 | `ARTEX_CONTEXT_TELEMETRY` | 关闭 | 设为 `1` 记录脱敏后的每轮 LLM 上下文大小遥测至 `llm_context` 表 |
-| `ARTEX_CACHE_PREFIX` | 关闭 | 设为 `1` 启用 Worker System Prompt 静态/动态缓存前缀拆分 |
+| `ARTEX_CACHE_PREFIX` | 打开 | Worker System Prompt 静态/动态缓存前缀拆分。设为 `0` / `false` / `off` / `no` 恢复整段系统提示 |
+| `ARTEX_WORKER_FULL_OVERVIEW` | 关闭 | 设为 `1` 时 Worker 启动恢复全量探索图；默认只下发当前意图相关的子图 |
 | `ARTEX_SANDBOX` | `off` | 容器沙箱模式：`off`（默认）、`optional`、`required`（搭配 `docker-compose.sandbox.yml` 强制启用） |
 | `ARTEX_RUNNER_URL` / `ARTEX_RUNNER_TOKEN` | 空 | `artex-runner` 守护进程地址与鉴权令牌（支持 Docker 与 Kubernetes Job 后端） |
 | `ARTEX_TASK_DNS` | 空 | 容器沙箱自定义任务级 DNS 解析器地址 |
@@ -226,6 +227,7 @@ export ARTEX_TRAFFIC_STORE=pg
 ### 升级与兼容注意事项
 * **单机首装 vs 企业 SSO**：`ARTEX_ENTERPRISE=1` 时跳过一次性 `setup_token`；单机全新部署初始化 `/setup` 需从服务端标准错误输出读取 `Setup token`。
 * **密钥迁移**：首次升级启动时若发现旧路径 `data/secret.key`，会自动迁移至 `ARTEX_JWT_KEY_DIR/secret.key` 并清理旧文件。
+* **备份与换机恢复**：通用迁移包使用 v2 格式，记录主密钥指纹与对象存储依赖，并携带本地 `restricted` 文件及完整性清单；主密钥通过独立安全渠道迁移，不随下载包导出。上传及启动恢复前均核验源 `secret.key`（或同值 `ARTEX_SECRET_KEY`），不匹配时拒绝替换数据库。共享 S3 对象仍留在原对象库，目标须配置相同 endpoint、bucket 和 region。旧 v1 包因缺少依赖信息不再自动恢复，请保留原包和配套密钥，并从源实例重新导出 v2。企业模式继续使用既有备份入口权限，不因此开放通用迁移接口。
 * **数据库幂等升级**：所有新增表、列与索引均通过 `db/schema.sql` 幂等追加；`llm_profiles_format_check` 同时保留全部 7 种模型格式，既有按月分区与企业表不受影响。
 
 ---
@@ -295,7 +297,7 @@ export ARTEX_TRAFFIC_STORE=pg
 * **网络范围申报与 nmap 任务代理（BaaRai #815 / #1111 / #1067）**：`network_access` 可在不拨号的情况下申报主机；Worker 内 `cmd/artex-nmap` 经任务代理做 TCP connect，filtered-only 主机扫描按 inconclusive 入库。
 * **任务出网可见性与范围批准横幅（BaaRai #1036 / #1028）**：`GET /api/tasks/{id}/egress` 返回强制白名单与近期代理判定（企业按可见任务过滤）；未批准范围并入既有目标门禁态势条，总览增加只读出网卡片。
 * **任务容器内 stdio MCP（BaaRai #947）**：`ARTEX_SANDBOX=required` 时面板不再本地拉起 stdio MCP；Docker runner 可按 `ARTEX_MCP_PROFILES_FILE` 在任务网络启动 MCP 容器（流量走任务出口代理）。Kubernetes runner 暂不提供此路径。可选示例镜像见 `Dockerfile.mcp-rea`。
-* **技能与 Helm**：新增 `skills/nuclei-scan`、`skills/gsc-sast`（公开镜像 digest 钉死）；新增 `deploy/helm/artex`（面板 / PostgreSQL / runner / 准入与 NetworkPolicy），企业 OIDC/S3 仅作可选 `panel.env` / `existingSecret` 键。
+* **技能与 Helm**：新增 `skills/nuclei-scan`、`skills/gsc-sast`（公开镜像 digest 钉死）；新增 `deploy/helm/artex`（面板 / PostgreSQL / runner / 准入与 NetworkPolicy），企业 OIDC/S3 仅作可选 `panel.env` / `existingSecret` 键。`persistence.restricted` 为 `/app/restricted` 提供独立持久化挂载，配置 S3 时仍需保留该可写目录。
 * **升级命令与登出**：设置页宿主机升级命令与企业 digest 钉死路径对齐（不引入 RuoJi `docker-socket-proxy` / TUN 网关栈）。企业 OIDC 仍走 `/api/enterprise/logout`；社区补充 `POST /api/auth/logout` 清 cookie（无服务端会话行，复制出的 JWT 仍有效至过期）。
 * **明确未并入**：RuoJi 的 `docker-socket-proxy` + `artex-gateway` TUN/netstack 与现有 BaaRai runner 架构冲突；提供商 cache affinity（缺 `llmpolicy` 面）；上游设置页整页拆卡片（会盖掉企业专有项）；社区 IAM session 行整表替换（会冲 OIDC）。
 

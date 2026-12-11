@@ -541,9 +541,14 @@ func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByI
 		MaxTokens: 1500,
 		Thinking:  "disabled",
 	}
-	msg, _, _, err := c.prov.Complete(ctx, req)
+	msg, stop, _, err := c.prov.Complete(ctx, req)
 	if err != nil {
 		return "", err
+	}
+	// A summary cut off at the token cap is not a digest. Fail the block so the
+	// caller keeps the original nodes instead of caching a partial conclusion.
+	if stop == "max_tokens" || stop == "length" {
+		return "", fmt.Errorf("compaction summary truncated (%s)", stop)
 	}
 	body := strings.TrimSpace(msg.Text())
 	if body == "" {

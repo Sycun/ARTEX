@@ -295,6 +295,83 @@ WHERE id=$1 AND lease_owner=$2 AND status IN ('leased','running') AND lease_unti
 	return nil
 }
 
+// OwnsExecutionJobAttempt checks the precise lease a worker claimed. Attempt is
+// monotonic even when a paused job is resumed on a process with the same ID.
+func (d *DB) OwnsExecutionJobAttempt(ctx context.Context, id int64, workerID string, attempt int) (bool, error) {
+	var owned bool
+	err := d.QueryRowContext(ctx, `SELECT EXISTS(
+SELECT 1 FROM execution_jobs WHERE id=$1 AND lease_owner=$2 AND attempt=$3
+AND status IN ('leased','running') AND lease_until > now())`, id, workerID, attempt).Scan(&owned)
+	return owned, err
+}
+
+func (d *DB) RenewExecutionJobAttempt(ctx context.Context, id int64, workerID string, attempt int, leaseTTL time.Duration) error {
+	seconds := int64(leaseTTL / time.Second)
+	if seconds < 1 {
+		return fmt.Errorf("lease ttl must be at least 1s")
+	}
+	res, err := d.ExecContext(ctx, `UPDATE execution_jobs
+SET lease_until=now() + ($4::bigint * interval '1 second'), updated_at=now()
+WHERE id=$1 AND lease_owner=$2 AND attempt=$3
+AND status IN ('leased','running') AND lease_until > now()`, id, workerID, attempt, seconds)
+	return executionAttemptResult(res, err)
+}
+
+// FinishExecutionJobAttempt fences every outcome, including pause/cancel, by
+// lease owner and attempt. A previous run may never mutate a resumed job.
+func (d *DB) FinishExecutionJobAttempt(ctx context.Context, id int64, workerID string, attempt int, status, lastError string) error {
+	switch status {
+	case "done", "paused", "canceled", "failed":
+	default:
+		return fmt.Errorf("invalid execution outcome %q", status)
+	}
+	res, err := d.ExecContext(ctx, `UPDATE execution_jobs
+SET status=CASE WHEN $4='failed' AND attempt < max_attempts THEN 'queued' ELSE $4 END,
+    last_error=CASE WHEN $5='' THEN last_error ELSE $5 END,
+    lease_owner=NULL, lease_until=NULL, updated_at=now()
+WHERE id=$1 AND lease_owner=$2 AND attempt=$3
+AND status IN ('leased','running') AND lease_until > now()`, id, workerID, attempt, status, lastError)
+	return executionAttemptResult(res, err)
+}
+
+func executionAttemptResult(res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrExecutionLeaseLost
+	}
+	return err
+}
+
+// ExecutionJobForTask returns the current active generation for control events.
+func (d *DB) ExecutionJobForTask(ctx context.Context, taskID int64) (*ExecutionJob, error) {
+	job, err := scanExecutionJob(d.QueryRowContext(ctx, `SELECT `+executionJobCols+`
+FROM execution_jobs WHERE task_id=$1 AND status IN ('queued','leased','running','paused')
+ORDER BY id DESC LIMIT 1`, taskID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return job, err
+}
+
+// ControlExecutionJobByTask returns the exact generation changed by a control
+// request, so a delayed notification cannot affect a later claim.
+func (d *DB) ControlExecutionJobByTask(ctx context.Context, taskID int64, status string) (*ExecutionJob, error) {
+	if status != "paused" && status != "canceled" {
+		return nil, fmt.Errorf("invalid execution control %q", status)
+	}
+	job, err := scanExecutionJob(d.QueryRowContext(ctx, `UPDATE execution_jobs
+SET status=$2, lease_owner=NULL, lease_until=NULL, updated_at=now()
+WHERE task_id=$1 AND status IN ('queued','leased','running','paused')
+RETURNING `+executionJobCols, taskID, status))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return job, err
+}
+
 // CompleteExecutionJob marks a job the worker finished successfully.
 func (d *DB) CompleteExecutionJob(ctx context.Context, id int64, workerID string) error {
 	return d.finishExecutionJob(ctx, id, workerID, "done", "")

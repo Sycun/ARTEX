@@ -198,6 +198,9 @@ func renderOverviewSections(data map[string]any, env dataEnvelope) string {
 		{"\n\n[Operator (set by the operator: the task and its goal, the goal nodes, and the operator's own hints; these define the work)]:\n", operator},
 		{"\n\n[Counters, intents and coverage]:\n", rest},
 	} {
+		if len(sec.v) == 0 {
+			continue
+		}
 		js, err := json.Marshal(sec.v)
 		if err != nil {
 			return ""

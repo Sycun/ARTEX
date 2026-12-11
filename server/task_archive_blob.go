@@ -31,7 +31,10 @@ func (s *Server) archiveStoreFor(job *pgdb.TaskArchive) (storage.StreamBlobStore
 	return s.ent.BlobStore(), nil
 }
 
-func (s *Server) putTaskArchiveBlob(job *pgdb.TaskArchive, path string, size int64, checksum string) error {
+func (s *taskArchiveExecutor) putTaskArchiveBlob(job *pgdb.TaskArchive, path string, size int64, checksum string) error {
+	if err := s.check(); err != nil {
+		return err
+	}
 	file, err := os.Open(path)
 	if err != nil {
 		return err
@@ -63,8 +66,12 @@ func (s *Server) putTaskArchiveBlob(job *pgdb.TaskArchive, path string, size int
 	return nil
 }
 
-func (s *Server) cleanupTaskArchiveBlob(key string) {
+func (s *taskArchiveExecutor) cleanupTaskArchiveBlob(key string) {
 	if s == nil || s.ent == nil || key == "" {
+		return
+	}
+	// Never delete a blob after losing ownership: a new worker may be using it.
+	if s.check() != nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.ctx), 30*time.Second)
@@ -72,7 +79,7 @@ func (s *Server) cleanupTaskArchiveBlob(key string) {
 	_ = s.ent.BlobStore().Delete(ctx, key)
 }
 
-func (s *Server) extractTaskArchive(job *pgdb.TaskArchive, store storage.StreamBlobStore, dir string) (err error) {
+func (s *taskArchiveExecutor) extractTaskArchive(job *pgdb.TaskArchive, store storage.StreamBlobStore, dir string) (err error) {
 	if store == nil {
 		return extractTaskArchivePackage(job.ArchivePath, job.SHA256, dir)
 	}
@@ -100,7 +107,10 @@ func (s *Server) extractTaskArchive(job *pgdb.TaskArchive, store storage.StreamB
 	return extractTaskArchiveReader(file, job.SHA256, dir)
 }
 
-func (s *Server) consumeTaskArchive(job *pgdb.TaskArchive) error {
+func (s *taskArchiveExecutor) consumeTaskArchive(job *pgdb.TaskArchive) error {
+	if err := s.check(); err != nil {
+		return err
+	}
 	store, err := s.archiveStoreFor(job)
 	if err != nil {
 		return err

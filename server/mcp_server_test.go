@@ -471,6 +471,9 @@ func mcpCallTool(t *testing.T, c *mcphttp.Client, name string, args map[string]a
 // client drives the endpoint through creation, quota, company restriction,
 // control and revocation.
 func TestMCPServerPostgresEndToEnd(t *testing.T) {
+	// This integration fixture is an httptest server on loopback. The opt-in
+	// is scoped to this test; the default refusal is asserted below as well.
+	t.Setenv(mcphttp.AllowLocalTargetsEnv, "1")
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		t.Skipf("postgres unavailable: %v", err)
@@ -578,8 +581,8 @@ func TestMCPServerPostgresEndToEnd(t *testing.T) {
 	if !strings.HasPrefix(fullToken, db.APITokenPrefix) {
 		t.Fatalf("token=%q", fullToken)
 	}
-	if _, err := connect(fullToken); err == nil {
-		t.Fatal("connected while the MCP server is disabled")
+	if _, err := connect(fullToken); err == nil || !strings.Contains(err.Error(), "404") {
+		t.Fatalf("disabled MCP server should refuse the local fixture: %v", err)
 	}
 	if code := admin(http.MethodPut, "/api/mcp-server/settings", `{"enabled":true}`, nil); code != http.StatusOK {
 		t.Fatalf("enable status=%d", code)
@@ -597,6 +600,16 @@ func TestMCPServerPostgresEndToEnd(t *testing.T) {
 		t.Fatalf("unknown company status=%d", code)
 	}
 
+	// The loopback exception belongs only to the fixture. With the default
+	// policy restored, even this valid token must not make the client dial it.
+	t.Setenv(mcphttp.AllowLocalTargetsEnv, "")
+	if local, err := connect(fullToken); err == nil {
+		_ = local.Close()
+		t.Fatal("local MCP fixture was dialled without an explicit opt-in")
+	} else if !strings.Contains(err.Error(), "refusing to dial loopback") {
+		t.Fatalf("expected default loopback refusal, got %v", err)
+	}
+	t.Setenv(mcphttp.AllowLocalTargetsEnv, "1")
 	full, err := connect(fullToken)
 	if err != nil {
 		t.Fatal(err)

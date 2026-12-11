@@ -17,8 +17,10 @@ const (
 )
 
 type ControlEvent struct {
-	Kind   ControlEventKind `json:"kind"`
-	TaskID string           `json:"task_id"`
+	Kind    ControlEventKind `json:"kind"`
+	TaskID  string           `json:"task_id"`
+	JobID   int64            `json:"job_id,omitempty"`
+	Attempt int              `json:"attempt,omitempty"`
 }
 
 // EventBus carries best-effort live notifications. Activity and task state are

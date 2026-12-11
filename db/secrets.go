@@ -70,7 +70,10 @@ var (
 	}
 )
 
-type secretBox struct{ aead cipher.AEAD }
+type secretBox struct {
+	aead        cipher.AEAD
+	fingerprint string
+}
 
 var activeSecretBox atomic.Pointer[secretBox]
 
@@ -99,7 +102,46 @@ func newSecretBox(key []byte) (*secretBox, error) {
 		return nil, err
 	}
 	aead, err := cipher.NewGCM(block)
-	return &secretBox{aead}, err
+	return &secretBox{aead: aead, fingerprint: secretKeyFingerprint(key)}, err
+}
+
+// ActiveSecretKeyFingerprint identifies the loaded master key without disclosing it.
+// It is useful after startup has scrubbed an environment-only key.
+func ActiveSecretKeyFingerprint() (string, error) {
+	if box := activeSecretBox.Load(); box != nil {
+		return box.fingerprint, nil
+	}
+	return "", errNoSecretKey
+}
+
+func secretKeyFingerprint(key []byte) string {
+	return hex.EncodeToString(deriveSubKey(key, "artex-backup-key-fingerprint-v1"))
+}
+
+// ConfiguredSecretKeyFingerprint reads the configured key without generating a
+// key or changing database contents. Restore must call it before replacing data.
+func ConfiguredSecretKeyFingerprint(keyDir string) (string, error) {
+	key, err := configuredSecretKey(keyDir)
+	if err != nil {
+		return "", err
+	}
+	return secretKeyFingerprint(key), nil
+}
+
+func configuredSecretKey(keyDir string) ([]byte, error) {
+	raw := strings.TrimSpace(os.Getenv(secretKeyEnv))
+	if raw == "" {
+		data, err := os.ReadFile(filepath.Join(keyDir, secretKeyFile))
+		if err != nil {
+			return nil, fmt.Errorf("restore requires the original secret.key or ARTEX_SECRET_KEY: %w", err)
+		}
+		raw = string(data)
+	}
+	key, err := parseSecretKey(raw)
+	if err != nil {
+		return nil, fmt.Errorf("restore secret key: %w", err)
+	}
+	return key, nil
 }
 
 func isEncrypted(v string) bool { return strings.HasPrefix(v, secretPrefix) }

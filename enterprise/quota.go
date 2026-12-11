@@ -168,21 +168,23 @@ SELECT daily_token_limit, monthly_token_limit FROM ent_projects WHERE id=$1`, pr
 	return nil
 }
 
-// AuthorizeBatch gates batch APIs in enterprise mode. Readers can look,
-// other members can create and cancel. An empty project is rejected.
+// AuthorizeBatch gates batch APIs against current directory and project access.
+// Only employee posts can create or cancel; read-only posts can view results.
 func (s *Service) AuthorizeBatch(ctx context.Context, a Actor, projectID string, write bool) error {
 	projectID = strings.TrimSpace(projectID)
 	if projectID == "" {
 		return fail(403, "forbidden", "企业模式下批次必须属于项目", nil)
 	}
-	acc, err := s.requireMember(ctx, projectID, a.ID)
+	u, err := s.userByID(ctx, a.ID)
 	if err != nil {
 		return err
 	}
-	if write && acc.Role == "reader" {
-		return fail(403, "forbidden", "只读成员不能修改批次", nil)
+	if u.Gate() != "ready" {
+		return fail(403, "forbidden", "当前账号不能访问项目批次", nil)
 	}
-	return nil
+	a.User = u
+	_, err = s.projectAccess(ctx, a, projectID, write)
+	return err
 }
 
 func (s *Service) allowQuotaRead(ctx context.Context, a Actor, projectID string) error {

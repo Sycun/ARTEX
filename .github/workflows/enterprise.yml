@@ -25,6 +25,11 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - name: Install Helm for chart validation
+        uses: azure/setup-helm@v5
+        with:
+          version: v3.17.3
+          checksum-policy: required
       - name: Go vet
         run: go vet ./...
       - name: CLI, storage, access control and onboarding
@@ -35,6 +40,10 @@ jobs:
           set -eo pipefail
           go test -json -race -count=1 -p 1 ./server ./db -run '^(TestEnterprise(HTTPFlow|OriginalHTTP|StandardOIDCStateAndSession|OIDCFirstProject|NotificationDelivery|ColdArchiveStorage|ArchiveFailurePreservesTask)|TestMonthlyPartitions|TestTaskArchivePackageFilesRoundTrip|TestRecoverInterruptedArchiveRequiresManualRetry)$' > "$RUNNER_TEMP/enterprise.jsonl" || { cat "$RUNNER_TEMP/enterprise.jsonl"; exit 1; }
           jq -se '([.[] | select(.Action == "skip")] | length == 0) and ([.[] | select(.Action == "pass" and .Test != null) | .Test | select(contains("/") | not)] | unique | length == 10)' "$RUNNER_TEMP/enterprise.jsonl"
+      - name: Enterprise isolation, execution fencing and recovery regressions
+        run: >-
+          go test -race -count=1 -p 1 -timeout 5m ./agent ./server ./db ./sandbox ./deploy/helm/artex
+          -run '^(TestAgent(SessionIdentityWithAndWithoutTranscript|RefusesDamagedTranscript)|TestServerCloseCancelsOwnedContext|TestEnterprise(WorkbenchRawEvidencePermissions|BatchProjectIsolation|BatchRechecksAccessAndReturnsUnverified|RestrictedVolume)|TestWorkerRunner.*|TestExecution(Job.*|Attempt.*)|TestTaskArchive(Follower.*|Leadership.*|LostOwner.*|Staging.*|Install.*)|TestBackup.*|TestApplyPendingRestoreFailsFastOnFileInstallError|TestConfiguredSecretKeyFingerprintDoesNotGenerateMissingKey|TestKubeNAT64DeniedRangesCannotBeApproved)$'
       - name: Validate default install and upgrade Compose configurations
         run: bash scripts/test-enterprise-compose.sh
 

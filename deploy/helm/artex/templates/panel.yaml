@@ -1,6 +1,7 @@
 {{- $full := include "artex.fullname" . }}
 {{- $secret := include "artex.secretName" . }}
 {{- $pg := .Values.postgres }}
+{{- $persistence := merge (deepCopy .Values.persistence) (dict "restricted" (dict "existingClaim" "" "size" "10Gi" "storageClass" "")) }}
 {{- $pgHost := printf "%s-postgres" $full }}
 {{- if not $pg.enabled }}
 {{- $pgHost = required "postgres.external.host is required when postgres.enabled=false" $pg.external.host }}
@@ -76,9 +77,9 @@ spec:
             - -c
             - |
               set -eu
-              chown 0:0 /app/data /app/keys
+              chown 0:0 /app/data /app/keys /app/restricted
               chmod 0755 /app/data
-              chmod 0700 /app/keys
+              chmod 0700 /app/keys /app/restricted
               chmod 1777 /tmp
               cp -Rp /app/skills/. /skills/
               chown -R 0:0 /skills
@@ -100,6 +101,8 @@ spec:
               mountPath: /app/data
             - name: keys
               mountPath: /app/keys
+            - name: restricted
+              mountPath: /app/restricted
             - name: tmp
               mountPath: /tmp
             - name: skills
@@ -177,7 +180,7 @@ spec:
           # 10001 (-exec-uid); its startup self-test refuses to run when that
           # drop cannot isolate agents, so it cannot use runAsNonRoot. It keeps
           # only the capabilities the drop and its run directories need.
-          # Writable: the data, keys, sandbox and skills volumes and /tmp.
+          # Writable: the data, keys, restricted, sandbox and skills volumes and /tmp.
           securityContext:
             runAsUser: 0
             runAsGroup: 0
@@ -193,6 +196,8 @@ spec:
               mountPath: /app/data
             - name: keys
               mountPath: /app/keys
+            - name: restricted
+              mountPath: /app/restricted
             - name: tmp
               mountPath: /tmp
             - name: skills
@@ -210,6 +215,9 @@ spec:
         - name: keys
           persistentVolumeClaim:
             claimName: {{ include "artex.keysClaim" . }}
+        - name: restricted
+          persistentVolumeClaim:
+            claimName: {{ include "artex.restrictedClaim" . }}
         - name: sandbox
           persistentVolumeClaim:
             claimName: {{ include "artex.sandboxClaim" . }}
@@ -239,7 +247,7 @@ spec:
       port: 8788
       targetPort: recording
     {{- end }}
-{{- range $name, $p := pick .Values.persistence "data" "keys" }}
+{{- range $name, $p := pick $persistence "data" "keys" "restricted" }}
 {{- if not $p.existingClaim }}
 ---
 apiVersion: v1

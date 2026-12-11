@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/Autumn-27/artex/agent"
@@ -173,6 +174,7 @@ func wireAgentAugment(pg *db.DB, skillDir, defaultWorkDir string, hostTools func
 						}
 					}
 				}
+				slices.Sort(reveal)
 				return actool.RenderDeferredToolsBlock(reveal)
 			}
 			// Attribution for the usage ledger: ToolAugment only gets (ctx, agentKey),
@@ -213,6 +215,8 @@ func wireAgentAugment(pg *db.DB, skillDir, defaultWorkDir string, hostTools func
 				browser.AgentDone(browserHolder)
 			}
 		}
+		slices.Sort(allNames)
+		slices.Sort(globalNames)
 		def := agent.DeferredInfo{
 			Deferred:    allNames,
 			GlobalNames: globalNames,

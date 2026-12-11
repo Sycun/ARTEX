@@ -247,7 +247,7 @@ func NewRuntime(ctx context.Context, m *Manager, skillDir string, dataDir string
 		stop()
 		log.Fatalf("[event bus] startup: %v", err)
 	}
-	s := &Server{m: m, engine: newEngine(m, &Broadcaster{bus: events}), ctx: ctx, mode: mode, workerID: rt.WorkerID, workerZone: rt.Zone, workerConcurrency: rt.Concurrency, skillDir: skillDir, dataDir: dataDir, jwtKey: key, chatBusy: map[string]bool{},
+	s := &Server{m: m, engine: newEngine(m, &Broadcaster{bus: events}), ctx: planeCtx, mode: mode, workerID: rt.WorkerID, workerZone: rt.Zone, workerConcurrency: rt.Concurrency, skillDir: skillDir, dataDir: dataDir, jwtKey: key, chatBusy: map[string]bool{},
 		schedulerWake: make(chan struct{}, 1),
 		chatCancel:    map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{}, proxyPoolWake: make(chan struct{}, 1), proxyPoolProbeSem: make(chan struct{}, proxyPoolMaxProbeConcurrency),
@@ -359,7 +359,7 @@ func NewRuntime(ctx context.Context, m *Manager, skillDir string, dataDir string
 			if timeout <= 0 {
 				timeout = DefaultSharedBrowserLockTimeout
 			}
-			s.browser = newSharedBrowser(ctx, sharedBrowserConfig{
+			s.browser = newSharedBrowser(s.ctx, sharedBrowserConfig{
 				ProfileDir:          filepath.Join(m.dir, sharedBrowserProfileDir),
 				Priv:                s.execPriv,
 				OperatorLockTimeout: timeout,
@@ -374,8 +374,8 @@ func NewRuntime(ctx context.Context, m *Manager, skillDir string, dataDir string
 			log.Printf("[retester] seed: %v", err)
 		}
 		go s.evidenceStore().RunGC(s.ctx)
-		s.seedPythonInterpreter() // 自定义脚本工具:开机检测 python 解释器入库(仅空时)
-		logSink.SetDB(ctx, m.pg)  // restore last 100 log rows and enable async persistence
+		s.seedPythonInterpreter()  // 自定义脚本工具:开机检测 python 解释器入库(仅空时)
+		logSink.SetDB(s.ctx, m.pg) // restore last 100 log rows and enable async persistence
 	}
 	// precedence: persisted DB config > env.
 	if cfg, ok := s.loadLLMConfig(); ok {
@@ -419,7 +419,7 @@ func NewRuntime(ctx context.Context, m *Manager, skillDir string, dataDir string
 			<-bus.done
 		}
 	}
-	m.stopControlPlane = s.stopControlPlane
+	m.stopControlPlane = s.Close
 	if mode == ModeWorker {
 		close(schedulerDone)
 	} else {
@@ -459,7 +459,8 @@ func NewRuntime(ctx context.Context, m *Manager, skillDir string, dataDir string
 	return s
 }
 
-// Close stops the control plane and waits for proxy pool supervision.
+// Close cancels the server-owned context before waiting for background work.
+// The caller does not have to cancel the parent context first.
 func (s *Server) Close() {
 	if s != nil {
 		if s.stopControlPlane != nil {
@@ -467,6 +468,7 @@ func (s *Server) Close() {
 		}
 		s.conversationWG.Wait()
 		s.proxyPoolWG.Wait()
+		s.archiveWG.Wait()
 	}
 }
 

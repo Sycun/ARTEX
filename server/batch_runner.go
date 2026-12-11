@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/enterprise"
 )
 
 // BatchShardHandler runs one claimed shard and returns the JSON result stored
@@ -38,7 +40,10 @@ type BatchRunner struct {
 	exec        func(context.Context, db.BatchShard) ([]byte, error)
 }
 
-type assetReconHandler struct{ pg *db.DB }
+type assetReconHandler struct {
+	pg        *db.DB
+	projectID string
+}
 
 func (h assetReconHandler) Execute(ctx context.Context, shard db.BatchShard) ([]byte, error) {
 	var targets []string
@@ -48,12 +53,17 @@ func (h assetReconHandler) Execute(ctx context.Context, shard db.BatchShard) ([]
 	items := make([]map[string]any, 0, len(targets))
 	for _, target := range targets {
 		rows, err := h.pg.QueryContext(ctx, `
-SELECT id, type,
-       COALESCE(domain,''), COALESCE(root_domain,''), COALESCE(ip,''), COALESCE(url,'')
-FROM assets
-WHERE domain=$1 OR root_domain=$1 OR ip=$1 OR url=$1
-ORDER BY id
-LIMIT 20`, target)
+SELECT a.id, a.type,
+       COALESCE(a.domain,''), COALESCE(a.root_domain,''), COALESCE(a.ip,''), COALESCE(a.url,'')
+FROM assets a
+WHERE (a.domain=$1 OR a.root_domain=$1 OR a.ip=$1 OR a.url=$1)
+  AND ($2='' OR EXISTS (
+    SELECT 1 FROM task_asset_links link
+    JOIN ent_project_tasks p ON p.task_id=link.task_id AND p.project_id=$2
+    JOIN tasks t ON t.id=p.task_id AND t.deleted_at IS NULL
+    WHERE link.asset_id=a.id))
+ORDER BY a.id
+LIMIT 20`, target, h.projectID)
 		if err != nil {
 			return nil, err
 		}
@@ -83,7 +93,10 @@ LIMIT 20`, target)
 	return json.Marshal(map[string]any{"items": items})
 }
 
-type findingRetestHandler struct{ pg *db.DB }
+type findingRetestHandler struct {
+	pg        *db.DB
+	projectID string
+}
 
 func (h findingRetestHandler) Execute(ctx context.Context, shard db.BatchShard) ([]byte, error) {
 	var targets []string
@@ -96,38 +109,42 @@ func (h findingRetestHandler) Execute(ctx context.Context, shard db.BatchShard) 
 		if err != nil || id <= 0 {
 			return nil, fmt.Errorf("finding id %q is invalid", target)
 		}
-		finding, err := h.pg.GetFinding(id)
-		if err != nil {
-			return nil, err
-		}
-		if finding == nil {
+		var name, severity, status string
+		err = h.pg.QueryRowContext(ctx, `SELECT f.name,f.severity,f.status FROM findings f
+WHERE f.id=$1 AND ($2='' OR EXISTS (
+SELECT 1 FROM ent_project_findings p WHERE p.finding_id=f.id AND p.project_id=$2))`, id, h.projectID).
+			Scan(&name, &severity, &status)
+		if errors.Is(err, sql.ErrNoRows) {
 			items = append(items, map[string]any{
 				"target": target, "finding_id": id, "verdict": "missing",
 			})
 			continue
 		}
+		if err != nil {
+			return nil, err
+		}
 		verdict := "open"
-		switch finding.Status {
+		switch status {
 		case "fixed", "resolved", "closed", "已修复":
 			verdict = "passed"
 		}
 		items = append(items, map[string]any{
 			"target":     target,
-			"finding_id": finding.ID,
-			"name":       finding.Name,
-			"severity":   finding.Severity,
-			"status":     finding.Status,
+			"finding_id": id,
+			"name":       name,
+			"severity":   severity,
+			"status":     status,
 			"verdict":    verdict,
 		})
 	}
 	return json.Marshal(map[string]any{"items": items})
 }
 
-func (s *Server) batchHandlers() map[string]BatchShardHandler {
+func (s *Server) batchHandlers(projectID string) map[string]BatchShardHandler {
 	pg := s.m.pg
 	return map[string]BatchShardHandler{
-		db.BatchKindAssetRecon:    assetReconHandler{pg: pg},
-		db.BatchKindFindingRetest: findingRetestHandler{pg: pg},
+		db.BatchKindAssetRecon:    assetReconHandler{pg: pg, projectID: projectID},
+		db.BatchKindFindingRetest: findingRetestHandler{pg: pg, projectID: projectID},
 	}
 }
 
@@ -139,11 +156,69 @@ func (s *Server) executeBatchShard(ctx context.Context, shard db.BatchShard) ([]
 	if err != nil {
 		return nil, err
 	}
-	handler, ok := s.batchHandlers()[job.Kind]
+	if job.ProjectID != "" {
+		var targets []string
+		if err := json.Unmarshal(shard.Targets, &targets); err != nil {
+			return nil, fmt.Errorf("batch targets: %w", err)
+		}
+		// Workers may intentionally run without the enterprise HTTP control plane.
+		// Project jobs must still re-check directory, membership and target scope.
+		access := &enterprise.Service{DB: s.m.pg.DB}
+		if err := access.AuthorizeBatchExecution(ctx, job.CreatedBy, job.ProjectID, job.Kind, targets); err != nil {
+			return nil, fmt.Errorf("batch authorization: %w", err)
+		}
+	} else if s.entMode {
+		return nil, fmt.Errorf("enterprise batch requires a project")
+	}
+	handler, ok := s.batchHandlers(job.ProjectID)[job.Kind]
 	if !ok {
 		return nil, fmt.Errorf("unknown batch kind %q", job.Kind)
 	}
 	return handler.Execute(ctx, shard)
+}
+
+// projectBatchSummary reads only the target keys from a saved summary and
+// rebuilds its safe status/asset projection. This also protects historical
+// results and results whose objects have since moved out of the project.
+func (s *Server) projectBatchSummary(ctx context.Context, job *db.BatchJob) (json.RawMessage, error) {
+	var saved struct {
+		Items []struct {
+			Target string `json:"target"`
+		} `json:"items"`
+		CompletedShards int `json:"completed_shards"`
+		FailedShards    int `json:"failed_shards"`
+		CanceledShards  int `json:"canceled_shards"`
+	}
+	if err := json.Unmarshal(job.ReducedSummary, &saved); err != nil {
+		return nil, err
+	}
+	if len(saved.Items) == 0 {
+		return json.Marshal(saved)
+	}
+	handler, ok := s.batchHandlers(job.ProjectID)[job.Kind]
+	if !ok {
+		return nil, fmt.Errorf("unknown batch kind")
+	}
+	targets := make([]string, 0, len(saved.Items))
+	for _, item := range saved.Items {
+		if item.Target != "" {
+			targets = append(targets, item.Target)
+		}
+	}
+	raw, err := json.Marshal(targets)
+	if err != nil {
+		return nil, err
+	}
+	projection, err := handler.Execute(ctx, db.BatchShard{Targets: raw})
+	if err != nil {
+		return nil, err
+	}
+	var body map[string]any
+	if err := json.Unmarshal(projection, &body); err != nil {
+		return nil, err
+	}
+	body["completed_shards"], body["failed_shards"], body["canceled_shards"] = saved.CompletedShards, saved.FailedShards, saved.CanceledShards
+	return json.Marshal(body)
 }
 
 // RunLocalBatches drains batch_shards inside a --mode=all process.

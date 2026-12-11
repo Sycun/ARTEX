@@ -13,6 +13,9 @@ func TestChatBridgeApprovalLifecycle(t *testing.T) {
 		SkipPGUnavailable(t, err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
+	if err := d.InitSecrets(t.TempDir()); err != nil {
+		t.Fatalf("InitSecrets: %v", err)
+	}
 	ctx := context.Background()
 	const kind = "t-bridge-approvals"
 	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM chat_bridges WHERE kind=$1`, kind) })
@@ -110,6 +113,9 @@ func TestChatBridgeApprovalsToClose(t *testing.T) {
 		SkipPGUnavailable(t, err)
 	}
 	t.Cleanup(func() { _ = d.Close() })
+	if err := d.InitSecrets(t.TempDir()); err != nil {
+		t.Fatalf("InitSecrets: %v", err)
+	}
 	ctx := context.Background()
 	const kind = "t-bridge-approvals-close"
 	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM chat_bridges WHERE kind=$1`, kind) })

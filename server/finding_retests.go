@@ -167,24 +167,41 @@ func (s *Server) findingRetestTools() []actool.CoreTool {
 				}
 				return jsonResult(map[string]any{"retest": r, "current_constraints": constraints})
 			}),
-		wrTool("record_finding_retest_result", "为当前复测会话保存唯一结论；原漏洞证据与报告保持不变。会话成功结束且结论为 fixed 时，系统自动将漏洞状态改为已修复；其他结论保留原状态。必须提供本次实际检查的证据，无法确认时写明阻塞原因。",
+		wrTool("record_finding_retest_result", "为当前复测会话保存唯一结论；原漏洞证据与报告保持不变。会话成功结束且结论为 fixed 时，系统自动将漏洞状态改为已修复；其他结论保留原状态。必须提供本次实际检查的证据，无法确认时写明阻塞原因。reproduced 与 fixed 建议附上 negative_control，记录等效的良性或基线检查。",
 			objSchema(map[string]any{
-				"verdict":  map[string]any{"type": "string", "enum": []string{"reproduced", "fixed", "inconclusive"}},
-				"summary":  strParam("本次复测结论摘要"),
-				"evidence": strParam("Markdown：本次实际步骤、观察、对照、结论依据；无法确认则列出已检查内容和阻塞原因"),
+				"verdict":          map[string]any{"type": "string", "enum": []string{"reproduced", "fixed", "inconclusive"}},
+				"summary":          strParam("本次复测结论摘要"),
+				"evidence":         strParam("Markdown：本次实际步骤、观察、对照、结论依据；无法确认则列出已检查内容和阻塞原因"),
+				"negative_control": strParam("可选（reproduced/fixed 建议填写）：等效的良性或基线请求/命令及其实际输出，用来区分漏洞行为与通用报错或静态响应（最多 4000 字）"),
 			}, "verdict", "summary", "evidence"), func(ctx context.Context, in json.RawMessage) (actool.Result, error) {
 				var a struct {
-					Verdict  string `json:"verdict"`
-					Summary  string `json:"summary"`
-					Evidence string `json:"evidence"`
+					Verdict         string `json:"verdict"`
+					Summary         string `json:"summary"`
+					Evidence        string `json:"evidence"`
+					NegativeControl string `json:"negative_control"`
 				}
 				if err := json.Unmarshal(in, &a); err != nil {
 					return actool.Errorf(err.Error()), nil
 				}
-				if err := s.m.pg.RecordFindingRetestResult(ctx, intercept.ConvIDFromContext(ctx), a.Verdict, a.Summary, a.Evidence); err != nil {
+				if strings.TrimSpace(a.Evidence) == "" {
+					return actool.Errorf("evidence is required"), nil
+				}
+				neg := strings.TrimSpace(a.NegativeControl)
+				if len([]rune(neg)) > 4000 {
+					return actool.Errorf("negative_control exceeds maximum length of 4000 characters"), nil
+				}
+				evidence := a.Evidence
+				if neg != "" {
+					evidence = strings.TrimRight(evidence, "\r\n") + "\n\n### Equivalent negative control\n" + neg
+				}
+				if err := s.m.pg.RecordFindingRetestResult(ctx, intercept.ConvIDFromContext(ctx), a.Verdict, a.Summary, evidence); err != nil {
 					return actool.Errorf(err.Error()), nil
 				}
-				return jsonResult(map[string]any{"saved": true, "verdict": a.Verdict})
+				return jsonResult(map[string]any{
+					"saved":                     true,
+					"verdict":                   a.Verdict,
+					"negative_control_recorded": neg != "",
+				})
 			}),
 	}
 }
@@ -197,6 +214,9 @@ func (s *Server) seedFindingRetester() error {
 		bindings, _ := json.Marshal([]string{db.FindingRetestAgentKey})
 		if err := s.m.pg.SeedTool(t.Name(), t.Description(), schema, bindings); err != nil {
 			return err
+		}
+		if t.Name() == "record_finding_retest_result" {
+			s.upgradeFindingRetestResultSchema(schema)
 		}
 	}
 	const flag = "finding_retester_seed_v1"
@@ -238,6 +258,27 @@ func (s *Server) seedFindingRetester() error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// upgradeFindingRetestResultSchema adds optional properties introduced after
+// the tool was first seeded, without overwriting an operator's schema edits.
+func (s *Server) upgradeFindingRetestResultSchema(raw []byte) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		return
+	}
+	var properties map[string]json.RawMessage
+	if err := json.Unmarshal(obj["properties"], &properties); err != nil {
+		return
+	}
+	prop := properties["negative_control"]
+	if len(prop) == 0 {
+		return
+	}
+	if _, err := s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,ARRAY['properties','negative_control'],$1::jsonb,true),updated_at=now()
+WHERE key='record_finding_retest_result' AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? 'negative_control')`, string(prop)); err != nil {
+		log.Printf("[retest] upgrade record_finding_retest_result.negative_control: %v", err)
+	}
 }
 
 func (s *Server) finishRetest(id int64, status, reason string) {

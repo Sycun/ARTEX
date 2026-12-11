@@ -20,10 +20,44 @@ func findingTrafficBindingEnabled() bool {
 	return FindingTrafficBindingEnabled != nil && FindingTrafficBindingEnabled()
 }
 
+// reporterForbiddenTools are execution or network probing tools the finding
+// reporter must never receive, even if they are bound in the database. The
+// reporter checks recorded evidence and writes the report.
+var reporterForbiddenTools = map[string]bool{
+	"Bash":        true,
+	"WebFetch":    true,
+	"WebSearch":   true,
+	"web_search":  true,
+	"shell_open":  true,
+	"shell_send":  true,
+	"shell_read":  true,
+	"shell_close": true,
+	"shell_list":  true,
+}
+
+func isReporterForbiddenTool(agentKey, toolName string) bool {
+	return agentKey == "reporter" && reporterForbiddenTools[toolName]
+}
+
+func withoutReporterForbidden(agentKey string, tools []actool.CoreTool) []actool.CoreTool {
+	if agentKey != "reporter" {
+		return tools
+	}
+	out := make([]actool.CoreTool, 0, len(tools))
+	for _, tool := range tools {
+		if reporterForbiddenTools[tool.Name()] {
+			continue
+		}
+		out = append(out, tool)
+	}
+	return out
+}
+
 // Applied after ToolResolve: user descriptions and prompts remain intact, while
 // all actual reporters (including Planner and custom chat agents) see the same
 // API contract. Disabled/unbound tools are never reintroduced here.
 func findingWorkflowTools(agentKey string, tools []actool.CoreTool) ([]actool.CoreTool, string) {
+	tools = withoutReporterForbidden(agentKey, tools)
 	if !findingTrafficBindingEnabled() {
 		out := make([]actool.CoreTool, 0, len(tools))
 		for _, tool := range tools {

@@ -58,7 +58,10 @@ func TestHistoricalFindingReviewFiltersMutationAndProbeTools(t *testing.T) {
 	for _, tool := range normal {
 		found[tool.Name()] = true
 	}
-	if !found["update_finding_report"] || !found["Bash"] || !found["report_finding"] {
+	if !found["update_finding_report"] || !found["report_finding"] {
 		t.Fatal("normal reporting was restricted")
+	}
+	if found["Bash"] || found["WebFetch"] || found["shell_open"] {
+		t.Fatal("reporter received an execution tool")
 	}
 }

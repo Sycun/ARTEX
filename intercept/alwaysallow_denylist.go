@@ -30,7 +30,8 @@ var alwaysAllowDenylist = func() map[string]bool {
 		// version control and build generators: run hooks, aliases and script files
 		"git cmake ctest cpack",
 		// tools whose flags run code chosen by the caller
-		"sqlmap sqlmapapi sqlite nmap",
+		// (ffuf: -input-cmd executes a shell command)
+		"sqlmap sqlmapapi sqlite nmap ffuf",
 		// orchestration: run images, playbooks and plans
 		"docker docker-compose podman nerdctl kubectl helm ansible ansible-playbook terraform pulumi vagrant",
 		// destructive

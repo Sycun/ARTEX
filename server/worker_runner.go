@@ -24,11 +24,9 @@ var errTaskPaused = errors.New("task paused")
 
 type executionDB interface {
 	ClaimExecutionJob(ctx context.Context, workerID, zone string, leaseTTL time.Duration) (*db.ExecutionJob, error)
-	RenewExecutionJobLease(ctx context.Context, id int64, workerID string, leaseTTL time.Duration) error
-	CompleteExecutionJob(ctx context.Context, id int64, workerID string) error
-	FailExecutionJob(ctx context.Context, id int64, workerID, lastError string) error
-	CancelExecutionJobByTask(ctx context.Context, taskID int64) error
-	PauseExecutionJobByTask(ctx context.Context, taskID int64) error
+	OwnsExecutionJobAttempt(ctx context.Context, id int64, workerID string, attempt int) (bool, error)
+	RenewExecutionJobAttempt(ctx context.Context, id int64, workerID string, attempt int, leaseTTL time.Duration) error
+	FinishExecutionJobAttempt(ctx context.Context, id int64, workerID string, attempt int, status, lastError string) error
 	UpsertWorkerHeartbeat(ctx context.Context, node db.WorkerNode) error
 }
 
@@ -52,10 +50,12 @@ type WorkerRunner struct {
 
 	mu       sync.Mutex
 	inflight map[string]*runningJob
-	pending  map[string]ControlEventKind
+	pending  map[string]ControlEvent
+	runs     map[string]chan struct{}
 }
 
 type runningJob struct {
+	job    db.ExecutionJob
 	cancel context.CancelCauseFunc
 	kind   ControlEventKind
 }
@@ -100,6 +100,9 @@ func (s *Server) RunWorker(stop context.Context) error {
 }
 
 func (s *Server) executeClaimedJob(ctx context.Context, job db.ExecutionJob) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	task, err := s.m.EnsureTask(job.TaskID)
 	if err != nil {
 		return err
@@ -109,9 +112,14 @@ func (s *Server) executeClaimedJob(ctx context.Context, job db.ExecutionJob) err
 	if snap.QueueMode == "bootstrap" && snap.FirstRunAt == 0 {
 		mode = "bootstrap"
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	s.runAdmittedTask(task, mode)
 	err = waitTaskExecution(ctx, task)
-	s.engine.StopTask(task.ID)
+	// The job may have been reassigned to a different worker. A task-ID-wide
+	// sandbox kill would also stop that successor; drain only our local runtime.
+	s.engine.StopTaskLocal(task.ID)
 	return err
 }
 
@@ -158,7 +166,7 @@ func (w *WorkerRunner) Run(stop context.Context) error {
 	}
 	w.started = time.Now()
 	w.inflight = map[string]*runningJob{}
-	w.pending = map[string]ControlEventKind{}
+	w.pending = map[string]ControlEvent{}
 
 	life, cancelLife := context.WithCancel(context.Background())
 	defer cancelLife()
@@ -312,41 +320,71 @@ func (w *WorkerRunner) waitIdle() {
 func (w *WorkerRunner) runOne(job db.ExecutionJob) error {
 	taskID := strconv.FormatInt(job.TaskID, 10)
 	jobCtx, cancel := context.WithCancelCause(context.Background())
-	w.track(taskID, cancel)
-	defer w.untrack(taskID)
 	defer cancel(nil)
-
 	renewCtx, stopRenew := context.WithCancel(jobCtx)
 	defer stopRenew()
-	go w.renew(renewCtx, job.ID, cancel)
+	go w.renew(renewCtx, job, cancel)
+	// Resume may be claimed while this process is still draining the prior
+	// attempt. Keep the new lease alive, but do not share the task runtime until
+	// the old executor (including StopTask) has returned.
+	release, err := w.acquireTaskRun(jobCtx, taskID)
+	if err != nil {
+		return nil
+	}
+	defer release()
+	w.track(job, cancel)
+	defer w.untrack(job)
 
-	err := w.exec(jobCtx, job)
+	// The durable state may have changed between claim and track. Do not start
+	// an attempt whose lease was paused, canceled or reassigned in that window.
+	owned, err := w.db.OwnsExecutionJobAttempt(jobCtx, job.ID, w.id, job.Attempt)
+	if err != nil {
+		if jobCtx.Err() != nil {
+			return nil
+		}
+		return err
+	}
+	if !owned {
+		return nil
+	}
+
+	err = w.exec(jobCtx, job)
 	kind := w.outcome(taskID)
+	status := "done"
 	switch kind {
 	case ControlTaskPause:
-		return w.db.PauseExecutionJobByTask(context.Background(), job.TaskID)
+		status = "paused"
 	case ControlTaskCancel, ControlTaskDelete:
-		return w.db.CancelExecutionJobByTask(context.Background(), job.TaskID)
-	}
-	if errors.Is(err, errTaskPaused) {
-		return w.db.PauseExecutionJobByTask(context.Background(), job.TaskID)
-	}
-	if err == nil {
-		if completeErr := w.db.CompleteExecutionJob(context.Background(), job.ID, w.id); completeErr != nil && !errors.Is(completeErr, db.ErrExecutionLeaseLost) {
-			return completeErr
+		status = "canceled"
+	default:
+		if errors.Is(err, errTaskPaused) {
+			status = "paused"
+		} else if errors.Is(err, db.ErrExecutionLeaseLost) || errors.Is(context.Cause(jobCtx), db.ErrExecutionLeaseLost) {
+			return nil
+		} else if err != nil {
+			status = "failed"
 		}
-		return nil
 	}
-	if errors.Is(err, db.ErrExecutionLeaseLost) || errors.Is(context.Cause(jobCtx), db.ErrExecutionLeaseLost) {
-		return nil
+	lastError := ""
+	if err != nil && status == "failed" {
+		lastError = err.Error()
 	}
-	if failErr := w.db.FailExecutionJob(context.Background(), job.ID, w.id, err.Error()); failErr != nil && !errors.Is(failErr, db.ErrExecutionLeaseLost) {
-		return failErr
+	// A control request can already have paused and requeued this same job.
+	// Fence every outcome by the claimed attempt as well as the owner so an old
+	// run cannot park or finish its successor, including on the same worker ID.
+	if finishErr := w.db.FinishExecutionJobAttempt(context.Background(), job.ID, w.id, job.Attempt, status, lastError); finishErr != nil {
+		if errors.Is(finishErr, db.ErrExecutionLeaseLost) {
+			return nil
+		}
+		return finishErr
 	}
-	return err
+	if status == "failed" {
+		return err
+	}
+	return nil
 }
 
-func (w *WorkerRunner) renew(ctx context.Context, id int64, cancel context.CancelCauseFunc) {
+func (w *WorkerRunner) renew(ctx context.Context, job db.ExecutionJob, cancel context.CancelCauseFunc) {
 	every := w.leaseTTL / 3
 	if every < time.Second {
 		every = time.Second
@@ -358,7 +396,7 @@ func (w *WorkerRunner) renew(ctx context.Context, id int64, cancel context.Cance
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			if err := w.db.RenewExecutionJobLease(ctx, id, w.id, w.leaseTTL); err != nil {
+			if err := w.db.RenewExecutionJobAttempt(ctx, job.ID, w.id, job.Attempt, w.leaseTTL); err != nil {
 				cancel(err)
 				return
 			}
@@ -366,39 +404,114 @@ func (w *WorkerRunner) renew(ctx context.Context, id int64, cancel context.Cance
 	}
 }
 
+// versionedControl restricts stop events to the exact execution attempt that
+// the API changed. Events from older servers have neither field.
+func versionedControl(event ControlEvent) bool { return event.JobID > 0 && event.Attempt > 0 }
+
+func controlMatchesJob(event ControlEvent, job db.ExecutionJob) bool {
+	return versionedControl(event) && event.JobID == job.ID && event.Attempt == job.Attempt
+}
+
 func (w *WorkerRunner) onControl(event ControlEvent) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if event.Kind == ControlTaskResume {
+		// Resume never revives an already-canceled context. It only removes a
+		// stop cached before tracking; its successor is a new leased attempt.
+		if pending, ok := w.pending[event.TaskID]; ok && (!versionedControl(event) ||
+			pending.JobID < event.JobID || pending.JobID == event.JobID && pending.Attempt <= event.Attempt) {
+			delete(w.pending, event.TaskID)
+		}
+		return
+	}
 	switch event.Kind {
 	case ControlTaskPause, ControlTaskCancel, ControlTaskDelete:
 	default:
 		return
 	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
 	running := w.inflight[event.TaskID]
 	if running == nil {
-		w.pending[event.TaskID] = event.Kind
+		// Unversioned best-effort notifications are never allowed to affect a
+		// future run. Its durable lease check closes the pre-track race.
+		if versionedControl(event) {
+			if pending, ok := w.pending[event.TaskID]; !ok || pending.JobID < event.JobID ||
+				pending.JobID == event.JobID && pending.Attempt <= event.Attempt {
+				w.pending[event.TaskID] = event
+			}
+		}
 		return
+	}
+	if versionedControl(event) {
+		if !controlMatchesJob(event, running.job) {
+			return
+		}
+	} else {
+		// During rolling upgrades an old server may send an unversioned stop.
+		// Only honor it after its durable pause/cancel has revoked our lease;
+		// an old notification cannot stop a currently owned new attempt.
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		owned, err := w.db.OwnsExecutionJobAttempt(ctx, running.job.ID, w.id, running.job.Attempt)
+		cancel()
+		if err != nil || owned {
+			return
+		}
 	}
 	running.kind = event.Kind
 	running.cancel(errors.New(string(event.Kind)))
 }
 
-func (w *WorkerRunner) track(taskID string, cancel context.CancelCauseFunc) {
+func (w *WorkerRunner) track(job db.ExecutionJob, cancel context.CancelCauseFunc) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	running := &runningJob{cancel: cancel}
-	if kind := w.pending[taskID]; kind != "" {
-		running.kind = kind
+	taskID := strconv.FormatInt(job.TaskID, 10)
+	running := &runningJob{job: job, cancel: cancel}
+	if pending, ok := w.pending[taskID]; ok {
 		delete(w.pending, taskID)
-		cancel(errors.New(string(kind)))
+		if controlMatchesJob(pending, job) {
+			running.kind = pending.Kind
+			cancel(errors.New(string(pending.Kind)))
+		}
 	}
 	w.inflight[taskID] = running
 }
 
-func (w *WorkerRunner) untrack(taskID string) {
+func (w *WorkerRunner) untrack(job db.ExecutionJob) {
 	w.mu.Lock()
-	delete(w.inflight, taskID)
+	taskID := strconv.FormatInt(job.TaskID, 10)
+	if running := w.inflight[taskID]; running != nil && running.job.ID == job.ID && running.job.Attempt == job.Attempt {
+		delete(w.inflight, taskID)
+	}
 	w.mu.Unlock()
+}
+
+func (w *WorkerRunner) acquireTaskRun(ctx context.Context, taskID string) (func(), error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		w.mu.Lock()
+		if w.runs == nil {
+			w.runs = map[string]chan struct{}{}
+		}
+		prior := w.runs[taskID]
+		if prior == nil {
+			done := make(chan struct{})
+			w.runs[taskID] = done
+			w.mu.Unlock()
+			return sync.OnceFunc(func() {
+				w.mu.Lock()
+				delete(w.runs, taskID)
+				close(done)
+				w.mu.Unlock()
+			}), nil
+		}
+		w.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-prior:
+		}
+	}
 }
 
 func (w *WorkerRunner) outcome(taskID string) ControlEventKind {

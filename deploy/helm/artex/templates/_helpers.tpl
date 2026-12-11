@@ -56,6 +56,11 @@ helm.sh/chart: {{ printf "%s-%s" $root.Chart.Name $root.Chart.Version | replace 
 {{- .Values.persistence.keys.existingClaim | default (printf "%s-keys" (include "artex.fullname" .)) -}}
 {{- end -}}
 
+{{- define "artex.restrictedClaim" -}}
+{{- $restricted := .Values.persistence.restricted | default dict -}}
+{{- $restricted.existingClaim | default (printf "%s-restricted" (include "artex.fullname" .)) -}}
+{{- end -}}
+
 {{- define "artex.sandboxClaim" -}}
 {{- .Values.persistence.sandbox.existingClaim | default (printf "%s-sandbox" (include "artex.fullname" .)) -}}
 {{- end -}}
@@ -120,7 +125,7 @@ helm.sh/chart: {{ printf "%s-%s" $root.Chart.Name $root.Chart.Version | replace 
      adds the kubernetes Service IP when no cluster CIDR holds it: list it in
      networkPolicy.apiServerCIDRs. */}}
 {{- define "artex.sandboxRanges" -}}
-{{- $never := list "0.0.0.0/8" "127.0.0.0/8" "169.254.0.0/16" "168.63.129.16/32" "100.100.100.200/32" "::/128" "::1/128" "::ffff:0.0.0.0/96" "fe80::/10" "fd00:ec2::254/128" "fd20:ce::254/128" -}}
+{{- $never := list "0.0.0.0/8" "127.0.0.0/8" "169.254.0.0/16" "168.63.129.16/32" "100.100.100.200/32" "::/128" "::1/128" "::ffff:0.0.0.0/96" "fe80::/10" "fd00:ec2::254/128" "fd20:ce::254/128" "64:ff9b::a9fe:0/112" -}}
 {{- $never = concat $never (splitList "," (include "artex.clusterCIDRs" .)) -}}
 {{- $denied := list "0.0.0.0/8" "10.0.0.0/8" "100.64.0.0/10" "100.100.100.200/32" "127.0.0.0/8" "168.63.129.16/32" "169.254.0.0/16" "172.16.0.0/12" "192.168.0.0/16" "224.0.0.0/4" "240.0.0.0/4" -}}
 {{- range $p := concat $never .Values.sandbox.proxyDeniedCIDRs -}}

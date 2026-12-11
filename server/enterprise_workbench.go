@@ -39,7 +39,7 @@ func (s *Server) allowEnterpriseWorkbench(w http.ResponseWriter, r *http.Request
 			writeProductError(w, http.StatusNotFound, "not_found", "找不到", nil)
 			return false
 		}
-		if strings.HasPrefix(workbenchSubpath(r.URL.Path), "files") && !write {
+		if !write && rawTaskRead(r.URL.Path) {
 			if err := s.ent.AllowsTaskFiles(r.Context(), actor, taskID); err != nil {
 				writeEnt(w, err)
 				return false
@@ -52,10 +52,23 @@ func (s *Server) allowEnterpriseWorkbench(w http.ResponseWriter, r *http.Request
 		}
 		return true
 	case "task-query":
+		// The legacy assets handler gives company_id precedence over task_id.
+		// Enterprise callers must keep the project-authorized task as the scope.
+		if r.URL.Path == "/api/assets" && r.URL.Query().Get("company_id") != "" {
+			writeProductError(w, http.StatusBadRequest, "invalid_scope", "请按当前任务查询资产", nil)
+			return false
+		}
 		taskID, err := strconv.ParseInt(resource, 10, 64)
 		if err != nil || taskID <= 0 {
 			writeProductError(w, http.StatusNotFound, "not_found", "找不到", nil)
 			return false
+		}
+		if rawTaskQuery(r.URL.Path) {
+			if err := s.ent.AllowsTaskFiles(r.Context(), actor, taskID); err != nil {
+				writeEnt(w, err)
+				return false
+			}
+			return true
 		}
 		if _, err := s.ent.TaskAccess(r.Context(), actor, taskID, false); err != nil {
 			writeEnt(w, err)
@@ -68,6 +81,13 @@ func (s *Server) allowEnterpriseWorkbench(w http.ResponseWriter, r *http.Request
 			writeProductError(w, http.StatusNotFound, "not_found", "找不到", nil)
 			return false
 		}
+		if !write {
+			if err := s.ent.AllowsFindingEvidence(r.Context(), actor, findingID); err != nil {
+				writeEnt(w, err)
+				return false
+			}
+			return true
+		}
 		if _, err := s.ent.FindingAccess(r.Context(), actor, findingID, write); err != nil {
 			writeEnt(w, err)
 			return false
@@ -75,6 +95,34 @@ func (s *Server) allowEnterpriseWorkbench(w http.ResponseWriter, r *http.Request
 		return true
 	default:
 		writeProductError(w, http.StatusNotFound, "not_found", "找不到", nil)
+		return false
+	}
+}
+
+// Raw workbench records can contain the same credentials and original evidence
+// as task files. Restricted posts use the enterprise projections instead; a
+// generic task read grant must never imply permission to read these records.
+func rawTaskQuery(path string) bool {
+	switch path {
+	case "/api/exploration/findings", "/api/exploration/tokens", "/api/stats", "/api/assets/counts":
+		return false
+	default:
+		return true
+	}
+}
+
+func rawTaskRead(path string) bool {
+	if strings.HasPrefix(path, "/api/intercept/task/") {
+		return true
+	}
+	sub := workbenchSubpath(path)
+	if strings.HasPrefix(sub, "files") {
+		return true
+	}
+	switch sub {
+	case "credentials", "lessons", "intercept-rules", "intent-assets", "asset-refs":
+		return true
+	default:
 		return false
 	}
 }

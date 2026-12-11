@@ -377,12 +377,25 @@ func waitGroup(ctx context.Context, wg *sync.WaitGroup) error {
 // state for a successfully deleted task. The delete barrier remains installed
 // until cleanup finishes, so no new task operation can race the teardown.
 func (e *Engine) StopTask(taskID string) {
+	e.stopTask(taskID, true)
+}
+
+// StopTaskLocal drains only this engine's runtime. A distributed execution
+// attempt cannot issue a task-wide sandbox kill: another node may already own
+// the next attempt. Explicit task controls and deletion keep using StopTask.
+func (e *Engine) StopTaskLocal(taskID string) {
+	e.stopTask(taskID, false)
+}
+
+func (e *Engine) stopTask(taskID string, killSandbox bool) {
 	e.deleteMu.Lock()
 	e.deleting.Store(taskID, true)
 	e.deleteMu.Unlock()
 
 	e.cancelExec(taskID, agent.AbortTaskDeleted)
-	e.killSandboxTask(taskID)
+	if killSandbox {
+		e.killSandboxTask(taskID)
+	}
 	e.runtimeMu.Lock()
 	rt := e.runtimes[taskID]
 	if rt != nil {

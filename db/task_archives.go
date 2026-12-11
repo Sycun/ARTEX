@@ -353,7 +353,19 @@ WHERE id=$1 RETURNING `+taskArchiveCols, id, DeleteQueued))
 // An interrupted archive requires an explicit retry: automatic startup retries can
 // otherwise form a crash loop when the prior process was killed by resource limits.
 func (d *DB) RecoverTaskArchiveJobs() error {
-	_, err := d.Exec(`UPDATE task_archives SET
+	return d.recoverTaskArchiveJobs(context.Background(), d.DB)
+}
+
+// RecoverTaskArchiveJobsOnConnection keeps recovery on the session that owns
+// the archive lock. A disconnected leader cannot recover a successor's jobs.
+func (d *DB) RecoverTaskArchiveJobsOnConnection(ctx context.Context, conn *sql.Conn) error {
+	return d.recoverTaskArchiveJobs(ctx, conn)
+}
+
+func (d *DB) recoverTaskArchiveJobs(ctx context.Context, conn interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}) error {
+	_, err := conn.ExecContext(ctx, `UPDATE task_archives SET
 	 state=CASE state WHEN 'archiving' THEN 'archive_failed'
 	                  WHEN 'restoring' THEN 'restore_queued'
 	                  WHEN 'deleting' THEN 'delete_queued' ELSE state END,

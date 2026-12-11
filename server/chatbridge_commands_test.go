@@ -115,8 +115,18 @@ func TestChatBridgeTaskCommands(t *testing.T) {
 	if !task.lifecycleSnapshot().Paused {
 		t.Fatal("the task is not paused")
 	}
-	if got := runBridgeCommand(t, s, "pause", ""); !strings.Contains(got, "Could not pause") || !strings.Contains(got, "already paused") {
+	// Explicit user pauses are idempotent: repeating one keeps both the
+	// in-memory barrier and the persisted paused state in place.
+	if got := runBridgeCommand(t, s, "pause", ""); !strings.Contains(got, "Task #"+task.ID+" paused.") {
 		t.Fatalf("second /pause = %q", got)
+	}
+	if state := task.lifecycleSnapshot(); !state.Paused || state.PauseReason != "paused_by_user" || state.Queued {
+		t.Fatalf("second /pause changed lifecycle: %+v", state)
+	}
+	var storedPaused bool
+	var storedReason string
+	if err := s.m.PG().QueryRow(`SELECT paused,pause_reason FROM tasks WHERE id=$1`, task.ID).Scan(&storedPaused, &storedReason); err != nil || !storedPaused || storedReason != "paused_by_user" {
+		t.Fatalf("second /pause persisted state: paused=%v reason=%q err=%v", storedPaused, storedReason, err)
 	}
 	if got := runBridgeCommand(t, s, "resume", task.ID); !strings.Contains(got, "resumed") {
 		t.Fatalf("/resume = %q", got)
@@ -159,7 +169,7 @@ func TestChatBridgeTaskCommands(t *testing.T) {
 	// LLM is configured, so the reply comes back at once. The message is in
 	// the shared main-agent transcript.
 	got = runBridgeCommand(t, s, "", "how is it going?")
-	if !strings.Contains(got, "rule mode") {
+	if !strings.Contains(got, "规则模式，未配置 LLM") {
 		t.Fatalf("text = %q", got)
 	}
 	acts, _, err := task.Store.ActivityList(nil, 0, 200)

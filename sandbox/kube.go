@@ -258,6 +258,9 @@ func NewKubernetesBackend(cfg KubeConfig) (*KubernetesBackend, error) {
 	cfg.ProxyDeniedCIDRs = nil
 	for _, p := range denied {
 		cfg.ProxyDeniedCIDRs = append(cfg.ProxyDeniedCIDRs, p.String())
+		// IPv4 egress exclusions must also be hard denials when reached through
+		// the well-known NAT64 prefix. An approved IPv6 scope cannot override them.
+		never = append(never, nat64Prefix(p))
 	}
 	if cfg.DNSNamespace == "" {
 		cfg.DNSNamespace = "kube-system"
@@ -566,6 +569,14 @@ func (b *KubernetesBackend) neverList() string {
 		out[i] = p.String()
 	}
 	return strings.Join(out, ",")
+}
+
+// nat64Prefix maps an IPv4 exclusion into the RFC 6052 well-known prefix.
+func nat64Prefix(prefix netip.Prefix) netip.Prefix {
+	ip := netip.MustParseAddr("64:ff9b::").As16()
+	v4 := prefix.Masked().Addr().As4()
+	copy(ip[12:], v4[:])
+	return netip.PrefixFrom(netip.AddrFrom16(ip), 96+prefix.Bits()).Masked()
 }
 
 func (b *KubernetesBackend) proxyPodObj(name string, kt *kubeTask, scopeDomains, scopeCIDRs []string) map[string]any {

@@ -51,6 +51,7 @@ type archiveRestoreJournal struct {
 }
 
 type taskArchiveFileStage struct {
+	check   func() error
 	dataDir string
 	root    string
 	payload string
@@ -71,6 +72,7 @@ type restoredArchivePath struct {
 }
 
 type taskArchiveRestoreFiles struct {
+	check     func() error
 	extracted string
 	moves     []restoredArchivePath
 	done      bool
@@ -108,8 +110,22 @@ func taskArchivePath(dataDir string, archiveID int64, taskID string) string {
 }
 
 func stageTaskArchiveFiles(dataDir string, archiveID int64, taskID string, explorationID int64) (*taskArchiveFileStage, error) {
+	return stageTaskArchiveFilesOwned(dataDir, archiveID, taskID, explorationID, nil)
+}
+
+func archiveFileOwnerCheck(check func() error) error {
+	if check != nil {
+		return check()
+	}
+	return nil
+}
+
+func stageTaskArchiveFilesOwned(dataDir string, archiveID int64, taskID string, explorationID int64, check func() error) (*taskArchiveFileStage, error) {
+	if err := archiveFileOwnerCheck(check); err != nil {
+		return nil, err
+	}
 	root := filepath.Join(taskArchiveRoot(dataDir), ".staging", strconv.FormatInt(archiveID, 10))
-	stage := &taskArchiveFileStage{dataDir: dataDir, root: root, payload: filepath.Join(root, "payload")}
+	stage := &taskArchiveFileStage{dataDir: dataDir, root: root, payload: filepath.Join(root, "payload"), check: check}
 	journalPath := filepath.Join(root, "journal.json")
 	if raw, err := os.ReadFile(journalPath); err == nil {
 		if err := json.Unmarshal(raw, &stage.journal); err != nil {
@@ -165,6 +181,9 @@ func stageTaskArchiveFiles(dataDir string, archiveID int64, taskID string, explo
 	// Persist the complete plan before the first rename. Recovery can therefore
 	// roll back any prefix of the moves after an abrupt process termination.
 	stage.journal.Moves = targets
+	if err := archiveFileOwnerCheck(check); err != nil {
+		return nil, err
+	}
 	if err := writeArchiveJournal(journalPath, stage.journal); err != nil {
 		_ = stage.rollback()
 		return nil, err
@@ -192,6 +211,9 @@ func archiveRelUnder(root, path string) (string, error) {
 // place without moving anything twice. The renames run through os.OpenRoot(dataDir)
 // so a path component swapped for an escaping symlink cannot move data outside.
 func (s *taskArchiveFileStage) applyMoves() error {
+	if err := archiveFileOwnerCheck(s.check); err != nil {
+		return err
+	}
 	dataDir := s.resolvedDataDir()
 	if err := validateArchiveStageJournal(dataDir, s.root, s.journal); err != nil {
 		return err
@@ -202,6 +224,9 @@ func (s *taskArchiveFileStage) applyMoves() error {
 	}
 	defer root.Close()
 	for _, move := range s.journal.Moves {
+		if err := archiveFileOwnerCheck(s.check); err != nil {
+			return err
+		}
 		destination := filepath.Join(s.payload, move.Relative)
 		if !pathWithin(s.payload, destination) {
 			return fmt.Errorf("archive journal path escapes payload: %s", move.Relative)
@@ -232,6 +257,9 @@ func (s *taskArchiveFileStage) applyMoves() error {
 				return err
 			}
 		}
+		if err := archiveFileOwnerCheck(s.check); err != nil {
+			return err
+		}
 		if err := root.Rename(sourceRel, destinationRel); err != nil {
 			return fmt.Errorf("stage task archive path %s: %w", move.Source, err)
 		}
@@ -242,6 +270,9 @@ func (s *taskArchiveFileStage) applyMoves() error {
 func (s *taskArchiveFileStage) rollback() error {
 	if s == nil || s.done {
 		return nil
+	}
+	if err := archiveFileOwnerCheck(s.check); err != nil {
+		return err
 	}
 	dataDir := s.resolvedDataDir()
 	if err := validateArchiveStageJournal(dataDir, s.root, s.journal); err != nil {
@@ -254,6 +285,9 @@ func (s *taskArchiveFileStage) rollback() error {
 	defer root.Close()
 	var errs []error
 	for i := len(s.journal.Moves) - 1; i >= 0; i-- {
+		if err := archiveFileOwnerCheck(s.check); err != nil {
+			return err
+		}
 		move := s.journal.Moves[i]
 		staged := filepath.Join(s.payload, move.Relative)
 		stagedRel, err := archiveRelUnder(dataDir, staged)
@@ -285,9 +319,15 @@ func (s *taskArchiveFileStage) rollback() error {
 				continue
 			}
 		}
+		if err := archiveFileOwnerCheck(s.check); err != nil {
+			return err
+		}
 		if err := root.Rename(stagedRel, sourceRel); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if err := archiveFileOwnerCheck(s.check); err != nil {
+		return err
 	}
 	if len(errs) == 0 {
 		if err := os.RemoveAll(s.root); err != nil {
@@ -302,13 +342,23 @@ func (s *taskArchiveFileStage) commit() error {
 	if s == nil || s.done {
 		return nil
 	}
+	if err := archiveFileOwnerCheck(s.check); err != nil {
+		return err
+	}
 	s.done = true
 	return os.RemoveAll(s.root)
 }
 
 func installTaskArchiveFiles(dataDir, extractedDir, taskID string, archiveID int64, priv ...ExecPrivilege) (*taskArchiveRestoreFiles, error) {
+	return installTaskArchiveFilesOwned(dataDir, extractedDir, taskID, archiveID, nil, priv...)
+}
+
+func installTaskArchiveFilesOwned(dataDir, extractedDir, taskID string, archiveID int64, check func() error, priv ...ExecPrivilege) (*taskArchiveRestoreFiles, error) {
+	if err := archiveFileOwnerCheck(check); err != nil {
+		return nil, err
+	}
 	ep := firstExecPriv(priv)
-	stage := &taskArchiveRestoreFiles{extracted: extractedDir}
+	stage := &taskArchiveRestoreFiles{extracted: extractedDir, check: check}
 	numericTaskID, err := strconv.ParseInt(taskID, 10, 64)
 	if err != nil || numericTaskID <= 0 {
 		return nil, fmt.Errorf("invalid restore task id %q", taskID)
@@ -343,6 +393,9 @@ func installTaskArchiveFiles(dataDir, extractedDir, taskID string, archiveID int
 		})
 	}
 	for _, move := range sources {
+		if err := archiveFileOwnerCheck(check); err != nil {
+			return nil, err
+		}
 		if _, err := os.Lstat(move.Destination); err == nil {
 			return nil, fmt.Errorf("restore destination already exists: %s", move.Destination)
 		} else if !os.IsNotExist(err) {
@@ -351,12 +404,21 @@ func installTaskArchiveFiles(dataDir, extractedDir, taskID string, archiveID int
 	}
 	stage.moves = sources
 	journal := archiveRestoreJournal{ArchiveID: archiveID, TaskID: numericTaskID, Moves: sources}
+	if err := archiveFileOwnerCheck(check); err != nil {
+		return nil, err
+	}
 	if err := writeArchiveJournal(filepath.Join(extractedDir, "restore-journal.json"), journal); err != nil {
 		return nil, err
 	}
 	for _, move := range sources {
+		if err := archiveFileOwnerCheck(check); err != nil {
+			return nil, err
+		}
 		if err := os.MkdirAll(filepath.Dir(move.Destination), 0o755); err != nil {
 			_ = stage.rollback()
+			return nil, err
+		}
+		if err := archiveFileOwnerCheck(check); err != nil {
 			return nil, err
 		}
 		if err := os.Rename(move.Source, move.Destination); err != nil {
@@ -364,11 +426,17 @@ func installTaskArchiveFiles(dataDir, extractedDir, taskID string, archiveID int
 			return nil, err
 		}
 	}
+	if err := archiveFileOwnerCheck(check); err != nil {
+		return nil, err
+	}
 	if hasWorkspace {
 		if err := shareRestoredTaskDir(ep, taskDir); err != nil {
 			_ = stage.rollback()
 			return nil, fmt.Errorf("restore the run directory ownership of %s: %w", taskDir, err)
 		}
+	}
+	if err := archiveFileOwnerCheck(check); err != nil {
+		return nil, err
 	}
 	if hasSpill {
 		if err := shareRestoredSpillDir(ep, spillDir); err != nil {
@@ -383,8 +451,14 @@ func (s *taskArchiveRestoreFiles) rollback() error {
 	if s == nil || s.done {
 		return nil
 	}
+	if err := archiveFileOwnerCheck(s.check); err != nil {
+		return err
+	}
 	var errs []error
 	for i := len(s.moves) - 1; i >= 0; i-- {
+		if err := archiveFileOwnerCheck(s.check); err != nil {
+			return err
+		}
 		move := s.moves[i]
 		if _, err := os.Lstat(move.Destination); os.IsNotExist(err) {
 			continue
@@ -403,6 +477,9 @@ func (s *taskArchiveRestoreFiles) rollback() error {
 			errs = append(errs, err)
 			continue
 		}
+		if err := archiveFileOwnerCheck(s.check); err != nil {
+			return err
+		}
 		if err := os.Rename(move.Destination, move.Source); err != nil {
 			errs = append(errs, err)
 		}
@@ -415,6 +492,9 @@ func (s *taskArchiveRestoreFiles) commit() error {
 	if s == nil || s.done {
 		return nil
 	}
+	if err := archiveFileOwnerCheck(s.check); err != nil {
+		return err
+	}
 	s.done = true
 	return os.RemoveAll(s.extracted)
 }
@@ -423,7 +503,14 @@ func (s *taskArchiveRestoreFiles) commit() error {
 // restore. If PostgreSQL committed, installed files are authoritative and only
 // the extraction directory is stale. Otherwise all completed renames are moved
 // back so the persistent restore job can retry from a clean destination.
-func recoverTaskArchiveRestoreStages(dataDir string, pg *pgdb.DB) error {
+func recoverTaskArchiveRestoreStages(dataDir string, pg *pgdb.DB, checks ...func() error) error {
+	var check func() error
+	if len(checks) > 0 {
+		check = checks[0]
+	}
+	if err := archiveFileOwnerCheck(check); err != nil {
+		return err
+	}
 	parent := filepath.Join(taskArchiveRoot(dataDir), ".restore")
 	entries, err := os.ReadDir(parent)
 	if os.IsNotExist(err) {
@@ -434,6 +521,9 @@ func recoverTaskArchiveRestoreStages(dataDir string, pg *pgdb.DB) error {
 	}
 	var errs []error
 	for _, entry := range entries {
+		if err := archiveFileOwnerCheck(check); err != nil {
+			return err
+		}
 		if !entry.IsDir() {
 			continue
 		}
@@ -441,6 +531,9 @@ func recoverTaskArchiveRestoreStages(dataDir string, pg *pgdb.DB) error {
 		raw, err := os.ReadFile(filepath.Join(root, "restore-journal.json"))
 		if os.IsNotExist(err) {
 			// Extraction was interrupted before any destination rename.
+			if err := archiveFileOwnerCheck(check); err != nil {
+				return err
+			}
 			if err := os.RemoveAll(root); err != nil {
 				errs = append(errs, err)
 			}
@@ -474,15 +567,21 @@ func recoverTaskArchiveRestoreStages(dataDir string, pg *pgdb.DB) error {
 			continue
 		}
 		if restored {
+			if err := archiveFileOwnerCheck(check); err != nil {
+				return err
+			}
 			if err := os.RemoveAll(root); err != nil {
 				errs = append(errs, err)
 			}
 			continue
 		}
-		stage := &taskArchiveRestoreFiles{extracted: root, moves: journal.Moves}
+		stage := &taskArchiveRestoreFiles{extracted: root, moves: journal.Moves, check: check}
 		if err := stage.rollback(); err != nil {
 			errs = append(errs, err)
 			continue
+		}
+		if err := archiveFileOwnerCheck(check); err != nil {
+			return err
 		}
 		if err := os.RemoveAll(root); err != nil {
 			errs = append(errs, err)
@@ -494,7 +593,14 @@ func recoverTaskArchiveRestoreStages(dataDir string, pg *pgdb.DB) error {
 // recoverTaskArchiveStages resolves file renames left by an interrupted archive.
 // A committed cold task already has a verified package, so stale staging can be
 // discarded; otherwise files are moved back before the persistent job retries.
-func recoverTaskArchiveStages(dataDir string, pg *pgdb.DB) error {
+func recoverTaskArchiveStages(dataDir string, pg *pgdb.DB, checks ...func() error) error {
+	var check func() error
+	if len(checks) > 0 {
+		check = checks[0]
+	}
+	if err := archiveFileOwnerCheck(check); err != nil {
+		return err
+	}
 	parent := filepath.Join(taskArchiveRoot(dataDir), ".staging")
 	entries, err := os.ReadDir(parent)
 	if os.IsNotExist(err) {
@@ -505,6 +611,9 @@ func recoverTaskArchiveStages(dataDir string, pg *pgdb.DB) error {
 	}
 	var errs []error
 	for _, entry := range entries {
+		if err := archiveFileOwnerCheck(check); err != nil {
+			return err
+		}
 		if !entry.IsDir() {
 			continue
 		}
@@ -517,6 +626,9 @@ func recoverTaskArchiveStages(dataDir string, pg *pgdb.DB) error {
 			// copies already inside the package. Without a journal there is nothing to
 			// roll back, and reporting an error here keeps the archive worker from ever
 			// starting, so discard the directory instead.
+			if err := archiveFileOwnerCheck(check); err != nil {
+				return err
+			}
 			if err := os.RemoveAll(root); err != nil {
 				errs = append(errs, err)
 			}
@@ -541,23 +653,36 @@ func recoverTaskArchiveStages(dataDir string, pg *pgdb.DB) error {
 			continue
 		}
 		if archive != nil && archive.State == pgdb.ArchiveReady {
+			if err := archiveFileOwnerCheck(check); err != nil {
+				return err
+			}
 			if err := os.RemoveAll(root); err != nil {
 				errs = append(errs, err)
 			}
 			continue
 		}
-		stage := &taskArchiveFileStage{dataDir: dataDir, root: root, payload: filepath.Join(root, "payload"), journal: journal}
+		stage := &taskArchiveFileStage{dataDir: dataDir, root: root, payload: filepath.Join(root, "payload"), journal: journal, check: check}
 		if err := stage.rollback(); err != nil {
 			errs = append(errs, err)
 		}
 		if archive != nil && archive.ArchivePath != "" && !strings.HasPrefix(archive.ArchivePath, archiveBlobPrefix) {
+			if err := archiveFileOwnerCheck(check); err != nil {
+				return err
+			}
 			_ = os.Remove(archive.ArchivePath)
 		}
 	}
 	return errors.Join(errs...)
 }
 
-func recoverTaskArchiveDeletePackages(dataDir string, pg *pgdb.DB) error {
+func recoverTaskArchiveDeletePackages(dataDir string, pg *pgdb.DB, checks ...func() error) error {
+	var check func() error
+	if len(checks) > 0 {
+		check = checks[0]
+	}
+	if err := archiveFileOwnerCheck(check); err != nil {
+		return err
+	}
 	root := taskArchiveRoot(dataDir)
 	entries, err := os.ReadDir(root)
 	if os.IsNotExist(err) {
@@ -568,6 +693,9 @@ func recoverTaskArchiveDeletePackages(dataDir string, pg *pgdb.DB) error {
 	}
 	var errs []error
 	for _, entry := range entries {
+		if err := archiveFileOwnerCheck(check); err != nil {
+			return err
+		}
 		if entry.IsDir() {
 			continue
 		}
@@ -588,6 +716,9 @@ func recoverTaskArchiveDeletePackages(dataDir string, pg *pgdb.DB) error {
 			continue
 		}
 		if archive == nil {
+			if err := archiveFileOwnerCheck(check); err != nil {
+				return err
+			}
 			if err := os.Remove(staged); err != nil && !os.IsNotExist(err) {
 				errs = append(errs, err)
 			}
@@ -603,6 +734,9 @@ func recoverTaskArchiveDeletePackages(dataDir string, pg *pgdb.DB) error {
 		} else if !os.IsNotExist(err) {
 			errs = append(errs, err)
 			continue
+		}
+		if err := archiveFileOwnerCheck(check); err != nil {
+			return err
 		}
 		if err := os.Rename(staged, original); err != nil {
 			errs = append(errs, err)

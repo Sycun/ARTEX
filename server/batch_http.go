@@ -38,6 +38,15 @@ func (s *Server) createBatch(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeBatch(w, r, req.ProjectID, true) {
 		return
 	}
+	// Target membership checks are enterprise-only. Community callers may pass
+	// project_id without taking the wantEnt / AuthorizeBatch path.
+	if s.entMode && req.ProjectID != "" {
+		actor, _ := currentActor(r) // authorizeBatch already required an enterprise actor.
+		if err := s.ent.AuthorizeBatchTargets(r.Context(), actor, req.ProjectID, req.Kind, req.Targets); err != nil {
+			writeEnt(w, err)
+			return
+		}
+	}
 	job, err := pg.CreateBatchJob(r.Context(), db.BatchCreate{
 		ProjectID: req.ProjectID,
 		Kind:      req.Kind,
@@ -70,7 +79,7 @@ func (s *Server) getBatch(w http.ResponseWriter, r *http.Request) {
 	if !s.authorizeBatch(w, r, job.ProjectID, false) {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"batch": job})
+	s.writeBatchResponse(w, r, job)
 }
 
 func (s *Server) cancelBatch(w http.ResponseWriter, r *http.Request) {
@@ -99,10 +108,27 @@ func (s *Server) cancelBatch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.writeBatchResponse(w, r, job)
+}
+
+func (s *Server) writeBatchResponse(w http.ResponseWriter, r *http.Request, job *db.BatchJob) {
+	if job.ProjectID != "" {
+		// Old saved summaries predate project-scoped handlers. Every response
+		// carrying a job, including cancellation, needs the same safe projection.
+		var err error
+		job.ReducedSummary, err = s.projectBatchSummary(r.Context(), job)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "batch result unavailable")
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"batch": job})
 }
 
 func (s *Server) authorizeBatch(w http.ResponseWriter, r *http.Request, projectID string, write bool) bool {
+	// Community mode never requires an enterprise actor, even when the JSON
+	// includes a project_id. Enterprise mode keeps the directory gate and
+	// projectAccess checks via AuthorizeBatch.
 	if !s.entMode {
 		return true
 	}

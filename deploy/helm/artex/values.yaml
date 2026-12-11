@@ -150,6 +150,12 @@ persistence:
     existingClaim: ""
     size: 64Mi
     storageClass: ""
+  # Restricted originals and local cold archives (/app/restricted). Required
+  # even with S3: enterprise initialization also maintains a local store.
+  restricted:
+    existingClaim: ""
+    size: 10Gi
+    storageClass: ""
   # Holds only tasks/ (workspaces) and egress-audit/. The panel and the runner
   # mount both; a task pod mounts only its own sub-directory. ReadWriteOnce
   # runs the panel, the runner and all task pods on the runner's node (on

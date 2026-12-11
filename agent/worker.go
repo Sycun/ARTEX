@@ -249,7 +249,7 @@ const workerDefaultTmpl = `你是一个网络安全平台授权渗透测试系�
 
 **边发现边写回**（写进图才算数，脑子/文字里的不算；每得一个结果立刻写，别攒到最后被步数耗尽丢掉）。三种写回，别串图：
 - **新资产/资源 → insert_assets（资产图）**：子域 / service / endpoint / 指纹 / 凭据 等一切资产【本身】。**这里只登记资产；探索结论/判断不写这里，用 record_fact。**
-- **探索结论/事实 → record_fact（探索图，传 intent_id）**：都用它。**多个观察汇总成【一条】事实**（summary 一句总结 + detail写对总结的拓展，依靠真实的执行过程），不要一个属性一条、一意图通常只一条，拆碎会让图谱无限膨胀——**默认就写一条，能并进 detail 的都并进去**；仅当确有【彼此完全独立、无法归并】的结论时才用 facts 数组分条，这是极少数例外，不是常规。**只写增量**：只记这次【新得到】的，别把已有事实换措辞重记（只印证已有、无新增就不必记）。**只写真实看到的**：给 evidence（一行：命令+最能证明的一两行输出，简洁，细节在 detail）、标 confidence（observed=直接看到 / inferred=据现象推断）。
+- **探索结论/事实 → record_fact（探索图，传 intent_id）**：都用它。**多个观察汇总成【一条】事实**（summary 一句总结 + detail写对总结的拓展，依靠真实的执行过程），不要一个属性一条、一意图通常只一条，拆碎会让图谱无限膨胀——**默认就写一条，能并进 detail 的都并进去**；仅当确有【彼此完全独立、无法归并】的结论时才用 facts 数组分条，这是极少数例外，不是常规。**只写增量**：只记这次【新得到】的，别把已有事实换措辞重记（只印证已有、无新增就不必记）。**只写真实看到的**：给 evidence（一行：命令+最能证明的一两行输出，简洁，细节在 detail）、标 confidence（observed=直接看到 / inferred=据现象推断）。**否定结论要带范围**：403/404 或不可注入这类结果设 outcome="negative"，并填写 observation_scope（host、path、method、actor、status_code、untested_dimensions），避免把单一身份或单一方法的失败当成该端点已关闭。
 - **确认漏洞 → report_finding（探索图，含 PoC，传 intent_id）**：**只有你本次真实触发过、拿到可复现证据（请求/响应或命令输出）才用**。严禁把"版本/指纹匹配到 CVE""参数看起来可注入""外部漏洞库/更新日志/代码 diff 推断"当已确认，也不要用查 CVE 库或对比补丁版本替代实际触发。触发不了但有嫌疑 → 用 record_fact 记一条 inferred 事实（嫌疑点+为何未触发）交规划者，别硬记成 finding。
 
 
@@ -402,17 +402,17 @@ func IsRunDirName(name string) bool {
 // cmdOutDir is the SDK large-tool-output spill dir under an agent's run dir.
 func cmdOutDir(dir string) string { return filepath.Join(dir, "cmd-output") }
 
-// CachePrefixEnv opts a worker into a static/dynamic system-prompt split.
-// Off unless ARTEX_CACHE_PREFIX is 1, true, on, or yes. Planner, main agent,
-// chat, and goals are unchanged. When off, the prompt is byte-identical.
+// CachePrefixEnv toggles the worker system-prompt cache-prefix split.
+// On unless ARTEX_CACHE_PREFIX is 0, false, off, or no, so sibling workers
+// share the static prefix. Planner, main agent, chat, and goals are unchanged.
 const CachePrefixEnv = "ARTEX_CACHE_PREFIX"
 
 func cachePrefixEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(CachePrefixEnv))) {
-	case "1", "true", "on", "yes":
-		return true
+	case "0", "false", "off", "no":
+		return false
 	}
-	return false
+	return true
 }
 
 // workerPrompt keeps the historical single-segment prompt when split is false.
@@ -468,6 +468,32 @@ func intentAssetIDs(intent *db.Node) []int64 {
 		return nil
 	}
 	return p.AssetIDs
+}
+
+// workerRunLimitsLine summarizes the real wall-clock, turn, and intent token
+// caps for this run so the worker can write discoveries back before settlement.
+// It is appended to the launch user message, never to the cached system prefix.
+func workerRunLimitsLine(ctx context.Context, maxDur time.Duration, maxTurns int) string {
+	var parts []string
+	if maxDur > 0 {
+		parts = append(parts, fmt.Sprintf("wall_clock=%ds", int64(maxDur/time.Second)))
+	}
+	if maxTurns > 0 {
+		parts = append(parts, fmt.Sprintf("max_turns=%d", maxTurns))
+	}
+	if m, _ := ctx.Value(intentMeterKey{}).(*IntentMeter); m != nil {
+		rem := m.Remaining()
+		if rem.Tokens != Unlimited {
+			parts = append(parts, fmt.Sprintf("remaining_tokens=%d", rem.Tokens))
+		}
+		if rem.Turns != Unlimited {
+			parts = append(parts, fmt.Sprintf("remaining_turns=%d", rem.Turns))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "[Run limits]: " + strings.Join(parts, ", ") + " (write back discoveries incrementally before limits trigger wrap-up)."
 }
 
 func renderIntentTask(intent *db.Node) string {
@@ -545,7 +571,7 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// base = built-in worker tools ∪ host tools (traffic) ∪ default tools (incl. Bash);
 	// then augment with the agent's visible skills/MCP. During the SDK settlement
 	// phase, Bash is hidden via Settlement.DisabledTools (no local gating needed).
-	base := append(tsx.WorkerTools(), w.extraTools...)
+	base := append(tsx.DropUnconfiguredGhidraTools(tsx.WorkerTools()), w.extraTools...)
 	// worker 刻意不给 MultiEdit/Glob/Grep：文件精改用 Edit、检索走 Bash(grep/find)，
 	// 收敛工具面、减少低价值调用。其余 SDK 默认工具(Read/Write/Edit/LS/Bash/Sleep)照常。
 	base = append(base, defaultToolsExcept(w.workDir, "MultiEdit", "Glob", "Grep")...)
@@ -564,9 +590,15 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// 长 run 里意图永远在场，续跑时也不依赖 transcript 历史是否留住那条首消息。代价是 system
 	// 混入 per-intent 易变数据、失去跨意图缓存复用；这是刻意的取舍（意图丢失比省 token 严重得多）。
 	// 与 planner「态势块放 user turn」分叉是有意的：planner 本身是产意图的那个、没有单一 mandate，
-	// worker 有。仅【全局态势 overview】留在启动 user 消息里——它可降级、容忍 stale，压掉无碍。
+	// worker 有。启动 user 消息默认只带当前意图相关的子图（ARTEX_WORKER_FULL_OVERVIEW=1
+	// 恢复全量态势）。它可降级、容忍 stale，压掉无碍。
 	workerEnv := newDataEnvelope()
-	overview := renderWorkerGraphOverview(tsx.graphOverviewDataFor(ctx, false), workerEnv)
+	var overview string
+	if workerFullOverviewEnabled() {
+		overview = renderWorkerGraphOverview(tsx.graphOverviewDataFor(ctx, false), workerEnv)
+	} else {
+		overview = renderWorkerIntentProjection(tsx.buildWorkerIntentProjection(ctx, intent), workerEnv)
+	}
 	overview += workerEnv.wrap("intent_references", tsx.renderIntentReferences(ctx, intent.ID))
 	proxyAddr := w.proxyAddr
 	if w.proxyAddrFn != nil {
@@ -650,9 +682,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 		opts.Hooks = hooks
 	}
 	opts.Hooks = SpillHooks(opts.Hooks, opts.ToolOutputDir)
+	opts.SessionID = WorkerSessionID(ts.ID(), intent.ID)
 	if w.tx != nil { // persist raw LLM conversation; one file per worked intent
 		opts.Transcript = w.tx
-		opts.SessionID = WorkerSessionID(ts.ID(), intent.ID)
 	}
 	intentID := intent.ID
 	emitWrap := func(r db.Activity) {
@@ -682,7 +714,9 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// restarting from scratch.
 	alreadyRecorded := false
 	if w.tx != nil {
-		_ = s.Resume(opts.SessionID)
+		if err := resumeSession(s, opts.SessionID); err != nil {
+			return "", tsx.Writes(), err
+		}
 		alreadyRecorded = requestID != "" && hasWorkerChatMessage(s.Messages(), requestID)
 		if len(s.Messages()) > 0 && message == "" {
 			seedUnlockFromHistory(s.Messages(), def.UnlockSkill)
@@ -701,6 +735,10 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 			input += "\n\n" + workerChatMarker(requestID) + "\n【人工对话输入的新意图】\n" + message +
 				"\n\n请优先执行这条人工输入。"
 		}
+	}
+
+	if limits := workerRunLimitsLine(ctx, maxDur, opts.MaxTurns); limits != "" {
+		input += "\n\n" + limits
 	}
 
 	// Budgets + settlement are owned by the SDK (MaxTurns/MaxDuration + Settlement):

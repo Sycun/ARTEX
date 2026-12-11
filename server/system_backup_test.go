@@ -375,20 +375,29 @@ func TestBackupRestoreWindowsPathsAndPausesUnpausedTasks(t *testing.T) {
 }
 
 func TestApplyPendingRestoreFailsFastOnFileInstallError(t *testing.T) {
+	t.Setenv("ARTEX_SECRET_KEY", strings.Repeat("17", 32))
+	fingerprint, err := pgdb.ConfiguredSecretKeyFingerprint(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	dataDir := t.TempDir()
 	pending := filepath.Join(dataDir, backupPendingDir)
+	if err := os.MkdirAll(filepath.Join(pending, "restricted"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	writeTestFile(t, filepath.Join(pending, backupDBDoneMarker), `{"at":"2026-11-20T00:00:00Z"}`)
 	writeTestFile(t, filepath.Join(pending, backupRestoreIDFile), "rid-file-fail")
 	writeTestFile(t, filepath.Join(pending, "db", "settings.copy"), "")
 	writeTestFile(t, filepath.Join(pending, "files", "tasks", "1", "note.txt"), "restored note")
 	writeTestFile(t, filepath.Join(pending, "skills", "custom-skill", "SKILL.md"), "skill body")
 	manifest := backupManifest{
-		Format:    backupFormat,
-		Version:   "v0.3.30",
-		CreatedAt: time.Now().UTC(),
-		Tables:    []backupTableEntry{{BackupTable: pgdb.BackupTable{Name: "settings", Columns: []string{"key", "value"}}}},
-		Entries:   []string{"tasks"},
-		Skills:    []string{"custom-skill"},
+		Format:       backupFormat,
+		Version:      "v0.3.30",
+		CreatedAt:    time.Now().UTC(),
+		Tables:       []backupTableEntry{{BackupTable: pgdb.BackupTable{Name: "settings", Columns: []string{"key", "value"}}}},
+		Entries:      []string{"tasks"},
+		Skills:       []string{"custom-skill"},
+		Dependencies: &backupDependencies{SecretKeyFingerprint: fingerprint, ObjectStore: "local", RestrictedFiles: []backupRestrictedFile{}},
 	}
 	raw, err := json.Marshal(manifest)
 	if err != nil {

@@ -146,6 +146,7 @@
       "properties": {
         "data": { "$ref": "#/definitions/volume" },
         "keys": { "$ref": "#/definitions/volume" },
+        "restricted": { "$ref": "#/definitions/volume" },
         "sandbox": {
           "type": "object",
           "additionalProperties": false,

@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,18 @@ func (d *DB) CompleteTaskArchive(
 	archivePath, sha256 string,
 	originalSize, compressedSize int64,
 ) error {
+	return d.CompleteTaskArchiveOwned(context.Background(), nil, archiveID, snapshot, archivePath, sha256, originalSize, compressedSize)
+}
+
+// CompleteTaskArchiveOwned verifies the archive lock again while the metadata
+// row is locked, immediately before committing the hot-store compaction.
+func (d *DB) CompleteTaskArchiveOwned(ctx context.Context, check func() error,
+	archiveID int64, snapshot *TaskArchiveSnapshot, archivePath, sha256 string,
+	originalSize, compressedSize int64,
+) error {
+	if err := checkTaskArchiveOwnership(ctx, check); err != nil {
+		return err
+	}
 	if snapshot == nil || snapshot.FormatVersion != TaskArchiveFormatVersion {
 		return ErrTaskArchiveFormatMismatch
 	}
@@ -32,7 +45,7 @@ func (d *DB) CompleteTaskArchive(
 	if err != nil {
 		return err
 	}
-	tx, err := d.Begin()
+	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -138,6 +151,9 @@ WHERE id=$1`, archiveID, ArchiveReady, archivePath, sha256, originalSize, compre
 		string(countsRaw), string(statsRaw), snapshot.FormatVersion); err != nil {
 		return err
 	}
+	if err := checkTaskArchiveOwnership(ctx, check); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -145,7 +161,7 @@ WHERE id=$1`, archiveID, ArchiveReady, archivePath, sha256, originalSize, compre
 // idempotent for accounting/traffic retry scenarios and returns non-fatal
 // warnings for global objects that intentionally are not recreated.
 func (d *DB) RestoreTaskArchive(archiveID int64, snapshot *TaskArchiveSnapshot, remainingTimeoutSeconds int64) ([]string, error) {
-	return d.restoreTaskArchive(archiveID, snapshot, remainingTimeoutSeconds, nil)
+	return d.restoreTaskArchive(context.Background(), nil, archiveID, snapshot, remainingTimeoutSeconds, nil)
 }
 
 // RestoreTaskArchiveWithLLMRecords restores a v2 package whose heavyweight LLM
@@ -159,15 +175,25 @@ func (d *DB) RestoreTaskArchiveWithLLMRecords(
 	if llmRecords == nil {
 		return nil, errors.New("nil streamed LLM record reader")
 	}
-	return d.restoreTaskArchive(archiveID, snapshot, remainingTimeoutSeconds, llmRecords)
+	return d.restoreTaskArchive(context.Background(), nil, archiveID, snapshot, remainingTimeoutSeconds, llmRecords)
+}
+
+// RestoreTaskArchiveOwned accepts an optional streamed history and checks the
+// current archive owner before committing the restoration transaction.
+func (d *DB) RestoreTaskArchiveOwned(ctx context.Context, check func() error, archiveID int64, snapshot *TaskArchiveSnapshot, remainingTimeoutSeconds int64, llmRecords io.Reader) ([]string, error) {
+	return d.restoreTaskArchive(ctx, check, archiveID, snapshot, remainingTimeoutSeconds, llmRecords)
 }
 
 func (d *DB) restoreTaskArchive(
+	ctx context.Context, check func() error,
 	archiveID int64,
 	snapshot *TaskArchiveSnapshot,
 	remainingTimeoutSeconds int64,
 	llmRecords io.Reader,
 ) ([]string, error) {
+	if err := checkTaskArchiveOwnership(ctx, check); err != nil {
+		return nil, err
+	}
 	if snapshot == nil || !IsTaskArchiveFormatSupported(snapshot.FormatVersion) {
 		return nil, ErrTaskArchiveFormatMismatch
 	}
@@ -180,7 +206,7 @@ func (d *DB) restoreTaskArchive(
 	if streamedLLMRecords != "" && llmRecords == nil {
 		return nil, fmt.Errorf("%w: streamed LLM records are missing", ErrTaskArchiveFormatMismatch)
 	}
-	tx, err := d.Begin()
+	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -300,6 +326,9 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	}
 	warningsRaw, _ := json.Marshal(warnings)
 	if _, err := tx.Exec(`UPDATE task_archives SET warnings=$2,phase='database_restored',progress=85,error='' WHERE id=$1`, archiveID, string(warningsRaw)); err != nil {
+		return nil, err
+	}
+	if err := checkTaskArchiveOwnership(ctx, check); err != nil {
 		return nil, err
 	}
 	return warnings, tx.Commit()
@@ -761,22 +790,47 @@ func nilIfEmptyString(value string) any {
 // CompleteTaskArchiveRestore removes compact metadata after every external
 // component has been verified and the package has been consumed.
 func (d *DB) CompleteTaskArchiveRestore(archiveID int64) error {
-	res, err := d.Exec(`DELETE FROM task_archives archive USING tasks task
+	return d.CompleteTaskArchiveRestoreOwned(context.Background(), nil, archiveID)
+}
+
+func (d *DB) CompleteTaskArchiveRestoreOwned(ctx context.Context, check func() error, archiveID int64) error {
+	if err := checkTaskArchiveOwnership(ctx, check); err != nil {
+		return err
+	}
+	tx, err := d.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`DELETE FROM task_archives archive USING tasks task
 WHERE archive.id=$1 AND archive.task_id=task.id AND task.deleted_at IS NULL AND task.archived_at IS NULL`, archiveID)
 	if err != nil {
 		return err
 	}
-	n, _ := res.RowsAffected()
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
 	if n != 1 {
 		return ErrTaskArchiveState
 	}
-	return nil
+	if err := checkTaskArchiveOwnership(ctx, check); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // DeleteTaskArchiveStub permanently removes the cold task after its package has
 // been staged for deletion. Dependency protection is rechecked transactionally.
 func (d *DB) DeleteTaskArchiveStub(archiveID int64) error {
-	tx, err := d.Begin()
+	return d.DeleteTaskArchiveStubOwned(context.Background(), nil, archiveID)
+}
+
+func (d *DB) DeleteTaskArchiveStubOwned(ctx context.Context, check func() error, archiveID int64) error {
+	if err := checkTaskArchiveOwnership(ctx, check); err != nil {
+		return err
+	}
+	tx, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -814,6 +868,9 @@ WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID
 	if _, err := tx.Exec(`DELETE FROM explorations WHERE id=$1`, expID); err != nil {
 		return err
 	}
+	if err := checkTaskArchiveOwnership(ctx, check); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -837,4 +894,17 @@ WHERE task.archived_at IS NOT NULL`)
 		out = append(out, raw)
 	}
 	return out, rows.Err()
+}
+
+// A metadata row lock keeps a new owner's recovery behind this transaction.
+// Rechecking the pinned leadership session before commit fences a disconnected
+// old owner, even when its I/O was too slow for the monitor to cancel promptly.
+func checkTaskArchiveOwnership(ctx context.Context, check func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if check != nil {
+		return check()
+	}
+	return nil
 }

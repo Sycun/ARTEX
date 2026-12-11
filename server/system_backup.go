@@ -37,13 +37,14 @@ import (
 // 数据库在一个事务内整体替换，失败则保持原数据不动。
 
 const (
-	backupFormat        = 1
+	backupFormat        = 2
 	backupManifestName  = "manifest.json"
 	backupPendingDir    = ".restore-pending"
 	backupUploadPrefix  = ".restore-upload-"
 	backupPreviousDir   = ".restore-previous"
 	backupFailedDir     = ".restore-failed"
 	backupDBDoneMarker  = ".db-restored"
+	backupDBStartMarker = ".db-restore-started"
 	backupRestoreIDFile = ".restore-id"
 	backupMaxFiles      = 20_000_000
 	backupTrafficIndex  = "traffic/_index" // live SQLite; exported via SnapshotIndex
@@ -56,6 +57,8 @@ var backupCopyChunkBytes = 8 << 20
 // backupSkipped lists data-dir paths (slash form, relative) that hold transient
 // staging state rather than data. Top-level dot entries are skipped as well.
 var backupSkipped = map[string]bool{
+	"secret.key":               true,
+	"jwt.key":                  true,
 	"traffic/_delete_staging":  true,
 	"archives/tasks/.staging":  true,
 	"archives/tasks/.restore":  true,
@@ -69,14 +72,15 @@ type backupTableEntry struct {
 }
 
 type backupManifest struct {
-	Format    int                `json:"format"`
-	Version   string             `json:"version"`
-	CreatedAt time.Time          `json:"created_at"`
-	DataDir   string             `json:"data_dir"`
-	Separator string             `json:"separator"`
-	Tables    []backupTableEntry `json:"tables"`
-	Entries   []string           `json:"entries"`
-	Skills    []string           `json:"skills"`
+	Format       int                 `json:"format"`
+	Version      string              `json:"version"`
+	CreatedAt    time.Time           `json:"created_at"`
+	DataDir      string              `json:"data_dir"`
+	Separator    string              `json:"separator"`
+	Tables       []backupTableEntry  `json:"tables"`
+	Entries      []string            `json:"entries"`
+	Skills       []string            `json:"skills"`
+	Dependencies *backupDependencies `json:"dependencies,omitempty"`
 }
 
 // backupMu serializes export and restore staging: two concurrent restores
@@ -159,6 +163,10 @@ func (s *Server) backupExport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) writeBackup(ctx context.Context, out io.Writer) error {
+	dependencies, err := currentBackupDependencies()
+	if err != nil {
+		return err
+	}
 	encoder, err := zstd.NewWriter(out, zstd.WithEncoderLevel(zstd.SpeedDefault), zstd.WithEncoderCRC(true))
 	if err != nil {
 		return err
@@ -167,7 +175,7 @@ func (s *Server) writeBackup(ctx context.Context, out io.Writer) error {
 	tw := tar.NewWriter(encoder)
 	manifest := backupManifest{
 		Format: backupFormat, Version: BuildVersion, CreatedAt: time.Now().UTC(),
-		DataDir: s.m.dir, Separator: string(filepath.Separator), Entries: []string{}, Skills: []string{},
+		DataDir: s.m.dir, Separator: string(filepath.Separator), Entries: []string{}, Skills: []string{}, Dependencies: dependencies,
 	}
 	chunkMax := backupCopyChunkBytes
 	if chunkMax <= 0 {
@@ -225,7 +233,14 @@ func (s *Server) writeBackup(ctx context.Context, out io.Writer) error {
 			flusher.Flush()
 		}
 	}
+	keyRelative, keyWithinData := backupKeyDirectoryWithin(s.m.dir)
 	err = walkBackupTree(s.m.dir, func(relative string, info fs.FileInfo) (bool, error) {
+		if keyWithinData && keyRelative != "." && relative == filepath.ToSlash(keyRelative) {
+			return false, nil
+		}
+		if backupSkipped[relative] {
+			return false, nil
+		}
 		if !strings.Contains(relative, "/") {
 			if strings.HasPrefix(relative, ".") {
 				return false, nil
@@ -256,6 +271,10 @@ func (s *Server) writeBackup(ctx context.Context, out io.Writer) error {
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
+	}
+	manifest.Dependencies.RestrictedFiles, err = writeBackupRestricted(tw, s.m.dir)
+	if err != nil {
+		return err
 	}
 	raw, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -479,8 +498,14 @@ func (s *Server) stageBackupUpload(ctx context.Context, body io.Reader) (*backup
 	if err := extractTarZst(body, upload, backupMaxFiles); err != nil {
 		return nil, "", fmt.Errorf("解包失败: %w", err)
 	}
+	if err := validateBackupUploadLayout(upload); err != nil {
+		return nil, "", err
+	}
 	manifest, err := readBackupManifest(upload)
 	if err != nil {
+		return nil, "", err
+	}
+	if err := validateBackupDependencies(upload, s.m.dir, manifest, false); err != nil {
 		return nil, "", err
 	}
 	if err := s.m.pg.CheckRestoreTables(ctx, backupTablesOnly(manifest.Tables)); err != nil {
@@ -531,6 +556,9 @@ func readBackupManifest(root string) (*backupManifest, error) {
 	}
 	if manifest.Format < 1 || manifest.Format > backupFormat {
 		return nil, fmt.Errorf("不支持的备份格式版本 %d（备份可能来自更新的 ARTEX 版本）", manifest.Format)
+	}
+	if err := validateBackupDependencyManifest(&manifest); err != nil {
+		return nil, err
 	}
 	if len(manifest.Tables) == 0 {
 		return nil, errors.New("备份中没有数据库表")
@@ -593,14 +621,31 @@ func ApplyPendingRestore(dataDir, skillDir string) (*BackupRestoreResult, error)
 	if rawID, err := os.ReadFile(filepath.Join(pending, backupRestoreIDFile)); err == nil {
 		result.ID = strings.TrimSpace(string(rawID))
 	}
+	_, commitMarkerErr := os.Stat(filepath.Join(pending, backupDBDoneMarker))
+	_, startMarkerErr := os.Stat(filepath.Join(pending, backupDBStartMarker))
+	databaseMayBeChanged := !errors.Is(commitMarkerErr, fs.ErrNotExist) || !errors.Is(startMarkerErr, fs.ErrNotExist)
+	var journalErr error
+	if commitMarkerErr != nil && !errors.Is(commitMarkerErr, fs.ErrNotExist) {
+		journalErr = commitMarkerErr
+	}
+	if startMarkerErr != nil && !errors.Is(startMarkerErr, fs.ErrNotExist) {
+		journalErr = errors.Join(journalErr, startMarkerErr)
+	}
 	manifest, err := readBackupManifest(pending)
+	if err == nil && journalErr != nil {
+		err = fmt.Errorf("无法读取数据库恢复日志: %w", journalErr)
+	}
 	if err == nil {
 		result.Source, result.Created = manifest.Version, manifest.CreatedAt
 		log.Printf("[backup] 开始恢复备份（版本 %s，创建于 %s）", manifest.Version, manifest.CreatedAt.Format(time.RFC3339))
-		err = restoreBackupDatabase(pending, dataDir, manifest)
+		err = validateBackupDependencies(pending, dataDir, manifest, true)
 	}
 	if err != nil {
 		result.Error = err.Error()
+		if databaseMayBeChanged {
+			result.Error = "数据库恢复已开始，但恢复依赖校验失败（保留暂存包，下次启动会继续）：" + err.Error()
+			return result, err
+		}
 		log.Printf("[backup] 恢复失败，当前数据保持不变：%v", err)
 		failed := filepath.Join(dataDir, backupFailedDir)
 		_ = os.RemoveAll(failed)
@@ -609,6 +654,20 @@ func ApplyPendingRestore(dataDir, skillDir string) (*BackupRestoreResult, error)
 			_ = os.RemoveAll(pending)
 		}
 		return result, nil
+	}
+	if err := writeArchiveJournal(filepath.Join(pending, backupDBStartMarker), map[string]any{"started": true}); err != nil {
+		result.Error = "无法记录数据库恢复起点（保留暂存包，下次启动会继续）：" + err.Error()
+		return result, err
+	}
+	if err := restoreBackupDatabase(pending, dataDir, manifest); err != nil {
+		// COPY may have committed even if its completion journal could not be written.
+		// Keep the package and stop boot; replaying the same backup is resumable.
+		result.Error = "数据库恢复未完成或状态尚未落盘（保留暂存包，下次启动会继续）：" + err.Error()
+		return result, err
+	}
+	if err := installBackupRestricted(pending, dataDir, manifest); err != nil {
+		result.Error = "数据库已恢复，但受限文件替换失败（下次启动会继续）：" + err.Error()
+		return result, err
 	}
 	if err := installBackupFiles(pending, dataDir, skillDir, manifest); err != nil {
 		// The database is already replaced; do not start the engine on half-installed

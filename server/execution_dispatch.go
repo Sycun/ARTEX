@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 func (s *Server) enqueueTaskExecution(t *Task) error {
@@ -44,13 +46,21 @@ func (s *Server) bindExecutionControl(kind ControlEventKind, taskID string) erro
 	if err != nil || id <= 0 {
 		return fmt.Errorf("task id %q is invalid", taskID)
 	}
+	var job *db.ExecutionJob
 	switch kind {
 	case ControlTaskPause:
-		if err := s.m.pg.PauseExecutionJobByTask(s.ctx, id); err != nil {
+		job, err = s.m.pg.ControlExecutionJobByTask(s.ctx, id, "paused")
+		if err != nil {
 			return err
 		}
 	case ControlTaskCancel, ControlTaskDelete:
-		if err := s.m.pg.CancelExecutionJobByTask(s.ctx, id); err != nil {
+		job, err = s.m.pg.ControlExecutionJobByTask(s.ctx, id, "canceled")
+		if err != nil {
+			return err
+		}
+	case ControlTaskResume:
+		job, err = s.m.pg.ExecutionJobForTask(s.ctx, id)
+		if err != nil {
 			return err
 		}
 	}
@@ -58,5 +68,9 @@ func (s *Server) bindExecutionControl(kind ControlEventKind, taskID string) erro
 	if bus == nil {
 		return fmt.Errorf("event bus is not configured")
 	}
-	return bus.PublishControl(ControlEvent{Kind: kind, TaskID: taskID})
+	event := ControlEvent{Kind: kind, TaskID: taskID}
+	if job != nil {
+		event.JobID, event.Attempt = job.ID, job.Attempt
+	}
+	return bus.PublishControl(event)
 }

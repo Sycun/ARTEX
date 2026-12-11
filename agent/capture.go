@@ -12,6 +12,7 @@ import (
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/norma/transcript"
 )
 
 // captureRun drives one agent turn-to-completion over Session.Prompt and emits a
@@ -35,6 +36,9 @@ func captureRun(ctx context.Context, opts agentcore.Options, input string, emit 
 // multiple prompts on the SAME conversation (e.g. a settlement round that reuses
 // the worker's accumulated context after the main run hit max_turns).
 func captureRunSession(ctx context.Context, s *agentcore.Session, input string, emit func(db.Activity)) (string, harness.TerminalReason, error) {
+	// Provider tracing must retain the session identity even when transcript
+	// persistence is disabled (the SDK adds it only when it has a writer).
+	ctx = transcript.WithSessionID(ctx, s.SessionID())
 	ctx = WithStopTracker(ctx)
 	ctx, cancelFail := context.WithCancelCause(ctx)
 	defer cancelFail(nil)
